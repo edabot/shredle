@@ -1,0 +1,23 @@
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    b=p.chromium.launch(args=["--use-gl=swiftshader","--enable-unsafe-swiftshader"]); pg=b.new_page(viewport={'width':200,'height':150})
+    errs=[]; pg.on('pageerror', lambda e: errs.append(str(e)[:300]))
+    pg.goto('file:///tmp/anim/game.html'); pg.wait_for_timeout(1500)
+    pg.evaluate("()=>{ window.__dtOverride=0.1; window.__dbg.start(); }")
+    pg.wait_for_function("()=>window.__dbg.state==='run' && window.__dbg.st.t>5", timeout=180000)
+    # mess the springs up, then respawn: they should snap to rest
+    pg.evaluate("()=>{ const P=window.__dbg.pose; P.crouch.v=30; P.hand[0].v.set(9,9,9); window.__dbg.ev.reset(); }")
+    pg.wait_for_timeout(1500)
+    print('after respawn:', pg.evaluate("()=>{const P=window.__dbg.pose; return {crouchV:P.crouch.v.toFixed(2), handV:P.hand[0].v.length().toFixed(2)}}"))
+    pg.evaluate("()=>{ const st=window.__dbg.st; st.ft=st.t; st.finished=true; window.__dbg.ev.finish(); }"); pg.wait_for_timeout(4000)
+    print('ghost saved:', pg.evaluate("()=>{ const g=window.__dbg.ghost; return g && {time:g.time.toFixed(2), frames:g.f.length/11}; }"))
+    pg.evaluate("()=>window.__dbg.start()")
+    pg.wait_for_function("()=>window.__dbg.state==='run' && window.__dbg.st.t>0.4", timeout=180000)
+    pg.evaluate("()=>{ window.__dbg.inp.down=true; }")
+    pg.wait_for_function("()=>window.__dbg.st.t>2.4", timeout=180000)
+    info=pg.evaluate("()=>{ const g=window.__dbg.gm, r=window.__dbg.rider; return {visible:g.visible, ghost:g.position.toArray().map(v=>+v.toFixed(1)), rider:r.position.toArray().map(v=>+v.toFixed(1)), ghostTrickChild: g.children[0].children.length===1}; }")
+    print('ghost playback:', info)
+    pg.evaluate("()=>{ window.__dtOverride=0.0001; const g=window.__dbg.gm; window.__camOverride=(cam,r)=>{ const a=r.position, b=g.position; cam.position.set((a.x+b.x)/2+7, Math.max(a.y,b.y)+2.5, (a.z+b.z)/2-2); cam.lookAt((a.x+b.x)/2, (a.y+b.y)/2+0.8, (a.z+b.z)/2); }; }")
+    pg.set_viewport_size({'width':700,'height':480}); pg.wait_for_timeout(3000)
+    pg.add_style_tag(content='#ov,#hint{display:none!important}')
+    pg.screenshot(path='/tmp/anim/ghost.png'); print('errors', errs[:3]); b.close()

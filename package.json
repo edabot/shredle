@@ -1,0 +1,14 @@
+{
+  "name": "shredle",
+  "private": true,
+  "description": "Shredle: a daily seeded snowboard race in one HTML file (three.js r128, Web Audio).",
+  "scripts": {
+    "serve": "npx --yes http-server -c-1 -p 8080 .",
+    "bot": "node tools/tests/rbot.js index.html",
+    "smoke": "node tools/tests/smoke.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0",
+    "three": "0.128.0"
+  }
+}
