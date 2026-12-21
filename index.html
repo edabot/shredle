@@ -847,7 +847,7 @@ function streakTexture() {
   const N = 512, cv = document.createElement('canvas'); cv.width = cv.height = N; const g = cv.getContext('2d');
   g.fillStyle = '#ffffff'; g.fillRect(0, 0, N, N);
   let sd = 1234567; const rnd = () => (sd = sd * 16807 % 2147483647) / 2147483647;
-  for (let x = 0; x < N; x += 4) { g.fillStyle = `rgba(105,135,172,${0.06 + rnd() * 0.05})`; g.fillRect(x, 0, 1.5, N); } // corduroy
+  for (let x = 0; x < N; x += 4) { g.fillStyle = `rgba(105,135,172,${0.105 + rnd() * 0.07})`; g.fillRect(x, 0, 1.5, N); } // corduroy
   for (let i = 0; i < 46; i++) { // long soft streaks; their strength drifts along the run so they never look ruled
     const x = rnd() * N, w = 4 + rnd() * 18, a = 0.035 + rnd() * 0.09, ph = rnd() * 6.28, k = 1 + Math.floor(rnd() * 2);
     for (let y = 0; y < N; y += 4) {
@@ -878,11 +878,18 @@ const SNOW_TEX = streakTexture();
     // streaks run along whichever line (main run or shortcut) is nearest
     let dl = dMain(x, z);
     for (const s of shortcuts) if (z > s.za && z < s.zb && Math.abs(dSc(s, x, z)) < Math.abs(dl)) dl = dSc(s, x, z);
-    uv.setXY(i, dl / 15, z / 19);
+    uv.setXY(i, dl / 11, z / 16);
     // streaks only where you ride: the groomed run and shortcut floors, fading out at their edges
     let k = 1 - smooth((Math.abs(dMain(x, z)) - Wz(z) + 1) / 3);
     for (const s of shortcuts) if (z > s.za && z < s.zb) k = Math.max(k, 1 - smooth((Math.abs(dSc(s, x, z)) - s.w + 1.2) / 2)); // gone before the tree line
-    streak[i] = k;
+    // Wind accumulates powder beyond the cut edge. Keep the riding surface exact.
+    const margin = lineDist(x,z);
+    const drift = Math.sin(x*.36+z*.29+1.6*Math.sin(z*.11))*.5+.5;
+    if (margin>1.5) {
+      const bank = smooth((margin-1.5)/3) * (1-smooth((margin-5)/10));
+      p.setY(i,p.getY(i)+bank*(.14+.43*drift));
+    }
+    streak[i] = clamp(k+(drift-.5)*k*(1-k),0,1);
   }
   geo.computeVertexNormals();
   const nrm = geo.attributes.normal;
@@ -898,15 +905,46 @@ const SNOW_TEX = streakTexture();
     const cav = clamp((sum / cnt - Yv[i]) * 1.4, -0.12, 0.2);
     const rip = z < ZONE_A + 60 && piste < 1 ? 0.045 * Math.sin(x * 0.8 + z * 0.33 + Math.sin(z * 0.05 + x * 0.02) * 3) * (1 - piste) * smooth((ZONE_A + 60 - z) / 80) : 0;
     let shade = 1; for (const s of shortcuts) if (z > s.za && z < s.zb && Math.abs(dSc(s, x, z)) < s.w + 2) shade = s.flav === 'trees' ? 0.92 : s.flav === 'moguls' ? 1.02 : 1;
-    const base = (0.9 + 0.1 * piste) * shade;
+    const base = (.85 + .15 * streak[i]) * shade;
     col[i * 3] = base * (0.97 - steep * 0.95 - cav * 0.55 + rip); col[i * 3 + 1] = base * (0.975 - steep * 0.8 - cav * 0.5 + rip); col[i * 3 + 2] = base * (1 - steep * 0.25 - cav * 0.15 + rip * 0.7);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('streak', new THREE.BufferAttribute(streak, 1));
   const tm = new THREE.MeshStandardMaterial({ map: SNOW_TEX, vertexColors: true, flatShading: true, roughness: 0.92, metalness: 0 });
-  tm.onBeforeCompile = sh => { // blend the streak texture out where the 'streak' attribute is 0
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float streak;\nvarying float vStreak;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvStreak = streak;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vStreak;').replace('#include <map_fragment>',
-      '#ifdef USE_MAP\nvec4 texelColor = texture2D( map, vUv );\ntexelColor = mapTexelToLinear( texelColor );\ndiffuseColor *= mix( vec4( 1.0 ), texelColor, vStreak * (1.0 - smoothstep(18.0, 70.0, length(vViewPosition))) );\n#endif');
+  // Tileable, world-anchored grain. Mipmaps keep glitter from crawling at speed.
+  const noise = new Uint8Array(256*256*4), random = mulberry32(46829);
+  for (let i=0;i<noise.length;i+=4) {
+    noise[i]=random()*256; noise[i+1]=random()*256;
+    noise[i+2]=random()>.993 ? 255 : 0; noise[i+3]=255;
+  }
+  const powder = new THREE.DataTexture(noise,256,256,THREE.RGBAFormat);
+  powder.wrapS=powder.wrapT=THREE.RepeatWrapping;
+  powder.generateMipmaps=true; powder.minFilter=THREE.LinearMipmapLinearFilter;
+  powder.magFilter=THREE.LinearFilter; powder.needsUpdate=true;
+  tm.onBeforeCompile = sh => {
+    sh.uniforms.powder = {value:powder};
+    const vary = 'varying float vStreak; varying vec2 vSnowXZ;';
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
+      attribute float streak;
+      ${vary}`).replace('#include <begin_vertex>', `#include <begin_vertex>
+      vStreak = streak; vSnowXZ = position.xz;`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+      uniform sampler2D powder;
+      ${vary}`).replace('#include <map_fragment>', `
+      float rangeM = length(vViewPosition);
+      float nearSnow = 1.0-smoothstep(12.0,60.0,rangeM);
+      vec3 grain = texture2D(powder,vSnowXZ*.19).rgb;
+      vec2 gust = texture2D(powder,vSnowXZ*vec2(.004,.009)).rg-.5;
+      float groom = smoothstep(.12,.88,vStreak+gust.r*.28);
+      vec3 cord = mapTexelToLinear(texture2D(map,vUv)).rgb;
+      diffuseColor.rgb *= mix(vec3(1.0),cord,groom*nearSnow);
+      float waves = sin(dot(vSnowXZ,vec2(3.4,6.7))+gust.g*4.0);
+      float ripple = waves*.034*(1.0-groom)*(1.0-smoothstep(16.0,45.0,rangeM));
+      float edge = 4.0*groom*(1.0-groom);
+      diffuseColor.rgb *= 1.0 + ripple + (grain.r-.5)*.088*nearSnow + gust.r*.043;
+      diffuseColor.rgb -= vec3(.105,.073,.027)*edge;
+      float sparkle = smoothstep(.48,.9,grain.b) * (1.0-smoothstep(4.0,14.0,rangeM));
+      diffuseColor.rgb += vec3(.72,.81,1.0)*sparkle;
+      `);
   };
   const m = new THREE.Mesh(geo, tm);
   m.receiveShadow = true; scene.add(m);
@@ -964,23 +1002,89 @@ const SNOW_C = 0xf6eef4, NEEDLE = [0x22403c, 0x2a4c45, 0x1d3a37], BARK = 0x5a403
 // unit trees: height 1, radius 1 across the band a rider's body occupies (about 0.05-0.35 of the height)
 const coneU = (r, h, y, seg, open) => new THREE.ConeGeometry(r, h, seg, 1, open).translate(0, y + h / 2, 0);
 const cylU = (r0, r1, h, y, seg) => new THREE.CylinderGeometry(r1, r0, h, seg).translate(0, y + h / 2, 0);
-// Stagger drooping branch tips without adding triangles to the instanced trees.
-function bough(r,h,y,n,open) {
-  const geo = coneU(r,h,y,n,open), p = geo.attributes.position;
-  for (let i=0; i<p.count; i++) {
-    const a = Math.atan2(p.getZ(i),p.getX(i)), k = 0.91 + 0.12*Math.cos(3*a+y*21);
-    if (p.getY(i)<y+h*.5) p.setXYZ(i,p.getX(i)*k,y-.034*(1+Math.sin(4*a+y*12)),p.getZ(i)*k);
+// Build in unit tree space. Each branch has a dark, drooping skirt and a
+// separate ridge of snow. Vary length, sweep and snow cover independently.
+function evergreen(kind, detailed) {
+  const fir = kind === 'fir', sapling = kind === 'young';
+  const rand = mulberry32(seedOf('branches:'+kind));
+  const parts = [[cylU(.125,.024,.96,-.025,7),BARK]];
+  const tiers = sapling ? 5 : fir ? 7 : 8;
+  const needles = fir ? [0x103430,0x185048,0x286256] : [0x123742,0x20505a,0x30665f];
+  const faces = new Map();
+  function tri(color,a,b,c) {
+    if (!faces.has(color)) faces.set(color,[]);
+    faces.get(color).push(...a,...b,...c);
   }
-  return geo.rotateY(y*8);
+  for (let i=0; i<tiers; i++) {
+    const t=i/tiers, y=.19+.76*t, count=sapling?6:8;
+    const radius=(fir ? 1-.75*t*t-.19*t : 1-.87*t);
+    const phase=i*2.4;
+    for(let j=0; j<count; j++) {
+      const a=phase+j*TAU/count, ca=Math.cos(a), sa=Math.sin(a);
+      const len=radius*(.75+.25*rand()), spread=len*(sapling ? .57 : .43);
+      const drop=(.065+rand()*.07)*(1-.55*t), bend=(rand()-.5)*.21;
+      const point=(u,v,h)=>[len*u*ca-(spread*v+bend*u*len)*sa,y+h,len*u*sa+(spread*v+bend*u*len)*ca];
+      const base=point(0,0,.061), tip=point(1,0,-drop);
+      const left=point(.61,-1,-drop*.45), right=point(.61,1,-drop*.45);
+      const shade=needles[(j+i)%3], loaded=rand()<(fir ? .89 : .56)+t*.23;
+      if (!detailed) {
+        const rim=point(.78,1.25,-drop*.65);
+        tri(loaded?SNOW_C:shade,base,rim,tip);
+        tri(shade,base,tip,point(.78,-1.25,-drop*.65));
+        continue;
+      }
+      const under=point(.26,0,-drop*.84);
+      tri(shade,base,right,tip); tri(shade,base,tip,left);
+      tri(needles[0],under,tip,right); tri(needles[0],under,left,tip);
+      tri(shade,under,right,base); tri(shade,under,base,left);
+      if(loaded) {
+        const crest=point(.46,0,.045-drop*.19), end=point(.92,0,-drop*.85);
+        const l=point(.57,-.84,-drop*.31), r=point(.57,.84,-drop*.31);
+        const cap=point(0,0,.09);
+        tri(SNOW_C,cap,r,crest); tri(SNOW_C,cap,crest,l);
+        tri(0xfffaff,crest,r,end); tri(SNOW_C,crest,end,l);
+        tri(0xbacde2,l,end,tip); tri(0xcddbed,r,tip,end);
+      }
+    }
+  }
+  for(const [color,positions] of faces) {
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    parts.push([geo,color]);
+  }
+  parts.push([coneU(.15,.103,.897,6,false),SNOW_C]);
+  return mergeParts(parts);
+}
+// Bare larches have forked limbs. Broken trunks retain just a few splintered stubs.
+function bareTree(broken) {
+  const parts=[[cylU(.135,.045,broken ? .76:1,-.02,7),broken?0x79645c:BARK]];
+  const limb=(a,b,r,color)=>{
+    const dir=b.clone().sub(a);
+    const g=cylU(r,r*.32,dir.length(),0,4);
+    g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),dir.normalize())));
+    parts.push([g.translate(a.x,a.y,a.z),color]);
+  };
+  for(let i=0;i<(broken?5:17);i++){
+    const a=2.4*i, y=.16+i*(broken ? .115:.044), len=(broken ? .48:1.14)*(1-y);
+    const pt=(u,v,h)=>new THREE.Vector3(len*u*Math.cos(a)-v*Math.sin(a),y+h,len*u*Math.sin(a)+v*Math.cos(a));
+    const root=pt(0,0,0), fork=pt(.63,0,.022);
+    limb(root,fork,.041,0x785746);
+    if(!broken) {
+      limb(fork,pt(1,.06,.095),.026,0x88654d);
+      limb(fork,pt(.83,-.14,.086),.022,0x64453d);
+      if(i%3===0) limb(pt(.12,0,.039),pt(.67,0,.048),.037,SNOW_C);
+    }
+  }
+  if(broken) parts.push([cylU(.085,.065,.026,.732,6),SNOW_C]);
+  return mergeParts(parts);
 }
 const TREE_GEO = {
-  spruce: mergeParts([[cylU(0.09, 0.06, 0.14, 0, 5), BARK], ...[0, 1, 2, 3, 4].flatMap(i => { const r = 1 - i * 0.19, y = 0.06 + i * 0.17; return [[bough(r, 0.3, y, 7, i > 0), NEEDLE[i % 2]], ...(i ? [[bough(r * 0.6, 0.12, y + 0.13, 7, true), SNOW_C]] : [])]; })]),
-  fir: mergeParts([[cylU(0.1, 0.07, 0.12, 0, 5), BARK], ...[0, 1, 2, 3].flatMap(i => { const r = [1, 1.06, 0.84, 0.52][i], y = 0.05 + i * 0.2; return [[bough(r, 0.34, y, 8, i > 0), NEEDLE[2]], [bough(r * 0.86, 0.17, y + 0.15, 8, true), SNOW_C], [new THREE.SphereGeometry(r * 0.3, 6, 4).scale(1, 0.45, 1).translate(r * 0.45, y + 0.2, 0), SNOW_C]]; })]),
-  larch: mergeParts([[coneU(0.08, 1, 0, 5, false), 0x6c5248], ...[0, 1, 2, 3, 4].flatMap(i => { const y = 0.16 + i * 0.16, r = 1 - i * 0.18; return [0, 1, 2, 3].map(k => [new THREE.BoxGeometry(r, 0.012, 0.03).translate(r / 2, 0, 0).rotateZ(-0.25).rotateY(k * Math.PI / 2 + i * 0.7).translate(0, y, 0), k % 2 ? 0x7b5d4f : 0x8a6a58]); }), ...[0, 1, 2].map(i => [coneU(0.55 - i * 0.15, 0.2, 0.3 + i * 0.22, 6, true), 0x9a7a66])]),
-  snag: mergeParts([[cylU(0.12, 0.06, 0.78, 0, 6), 0x8d8580], [coneU(0.06, 0.08, 0.78, 4, false), 0x8d8580], ...[0, 1, 2, 3].map(i => [new THREE.BoxGeometry(0.2, 0.025, 0.025).translate(0.1, 0, 0).rotateZ(-0.4).rotateY(i * 1.9).translate(0, 0.3 + i * 0.12, 0), 0x7d7570]), [cylU(0.1, 0.1, 0.02, 0.78, 6), SNOW_C]]),
-  young: mergeParts([[cylU(0.08, 0.05, 0.12, 0, 5), BARK], ...[0, 1, 2].flatMap(i => [[coneU(1 - i * 0.3, 0.42, 0.08 + i * 0.26, 6, i > 0), NEEDLE[1]], [coneU((1 - i * 0.3) * 0.55, 0.14, 0.08 + i * 0.26 + 0.2, 6, true), SNOW_C]])]),
-  stump: mergeParts([[cylU(1, 0.9, 0.7, 0, 7), 0x5f4a40], [cylU(0.95, 0.95, 0.3, 0.7, 7), SNOW_C]]),
+  spruce: evergreen('spruce',true), fir: evergreen('fir',true), young: evergreen('young',true),
+  larch: bareTree(false), snag: bareTree(true),
+  stump: mergeParts([[cylU(1,.85,.78,-.04,8),BARK],[cylU(.95,.82,.26,.74,8),SNOW_C]])
 };
+const distantPine = evergreen('spruce',false);
+const distantFir = evergreen('fir',false);
 const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.92, metalness: 0 });
 const scn = mulberry32(seedOf('scenery:' + dateKey)), SR = (a, b) => a + (b - a) * scn(); // scenery has its own seed: the course is untouched
 // anything solid that is not in the physics stays beyond reach: past this far from every rideable line and landing
@@ -992,7 +1096,26 @@ function farFromLines(x, z, m = REACH) {
   return Math.abs(x) < TREE_XMAX - 4 && z > Z0 + 10 && z < Z1 - 8;
 }
 // instanced in chunks down the valley, each with its own bounds, so chunks out of view (and out of the sun's shadow box) are skipped
-const CHUNK = 230, chunkMeshes = [];
+const CHUNK = 230, chunkMeshes = [], treeChunks = [];
+function distantCrown(fir) {
+  const parts=[[cylU(.11,.07,.27,-.04,5),BARK]];
+  for(let i=0;i<4;i++) {
+    const r=(1-i*.226)*(fir?1:.93), y=.07+i*.205;
+    parts.push([coneU(r,.31,y,7,true).rotateY(i),NEEDLE[i%3]],
+      [coneU(r*(fir ? .92 : .77),.25,y+.065,7,true).rotateY(i+.13),SNOW_C]);
+  }
+  return mergeParts(parts);
+}
+const crown = distantCrown(false), fullCrown = distantCrown(true);
+function updateTreeDetail(z) {
+  for(const c of treeChunks) {
+    const gap=Math.max(c.start-z,z-c.end,0);
+    // Hysteresis keeps a rider crossing a chunk boundary from toggling meshes.
+    const detailed=gap < (c.mesh.geometry===c.near ? 175 : 150);
+    c.mesh.geometry=detailed ? c.near : c.far;
+    c.mesh.castShadow=detailed && c.shadow;
+  }
+}
 function instanceChunks(geo, mat, items, opts = {}) { // items: { x, z, y, sx, sy, sz, ry, lx, lz, c: [r,g,b] }
   const byChunk = new Map(); for (const it of items) { const k = Math.floor(it.z / CHUNK); if (!byChunk.has(k)) byChunk.set(k, []); byChunk.get(k).push(it); }
   const dm = new THREE.Object3D(), col = new THREE.Color();
@@ -1002,6 +1125,14 @@ function instanceChunks(geo, mat, items, opts = {}) { // items: { x, z, y, sx, s
     list.forEach((it, i) => { const [X, Zw] = toW(it.x, it.z); dm.position.set(X, it.y, Zw); dm.rotation.set(it.lx || 0, it.ry || 0, it.lz || 0); dm.scale.set(it.sx, it.sy, it.sz ?? it.sx); dm.updateMatrix(); im.setMatrixAt(i, dm.matrix);
       if (it.c) im.setColorAt(i, col.setRGB(...it.c)); box.expandByPoint(v.set(X, it.y, Zw)); box.expandByPoint(v.set(X, it.y + it.sy * (opts.h || 1), Zw)); });
     g.boundingSphere = new THREE.Sphere(); box.getBoundingSphere(g.boundingSphere); g.boundingSphere.radius += opts.pad ?? 8;
+    if (opts.distant) {
+      const far=new THREE.BufferGeometry();
+      for(const k in opts.distant.attributes) far.setAttribute(k,opts.distant.attributes[k]);
+      far.boundingSphere=g.boundingSphere;
+      const start=Math.floor(list[0].z/CHUNK)*CHUNK;
+      treeChunks.push({mesh:im,near:g,far,start,end:start+CHUNK,shadow:opts.shadow!==false});
+      im.frustumCulled=true;
+    }
     im.castShadow = opts.shadow !== false; im.receiveShadow = !!opts.receive; scene.add(im); chunkMeshes.push(im);
   }
 }
@@ -1033,10 +1164,26 @@ function instanceChunks(geo, mat, items, opts = {}) { // items: { x, z, y, sx, s
       kinds[k].push({ x, z: zz, y, sx: k === 'stump' ? SR(0.2, 0.32) : big * SR(0.17, 0.24) * (k === 'fir' ? 1.25 : 1), sy: big, ry: scn() * TAU, lx: SR(-0.04, 0.04), lz: SR(-0.04, 0.04), c: tint(k, scn()) });
     }
   }
+  // Pockets of young growth near mature trees, outside every playable corridor.
+  // Use local hashes so this pass never changes the daily scenery random stream.
+  for (const adults of [kinds.spruce,kinds.fir]) for (const tree of adults) {
+    if (tree.z < ZONE_A || tree.z > ZONE_B || tree.sy < 7 || hash2(tree.x,tree.z) > .24) continue;
+    for (let j=0;j<3;j++) {
+      const a=TAU*hash2(tree.z+j,tree.x);
+      const x=tree.x+(3+j)*Math.cos(a), z=tree.z+(3+j)*Math.sin(a);
+      if (!farFromLines(x,z)) continue;
+      const height=1.3+2.5*hash2(z,x);
+      kinds.young.push({x,z,y:hv(x,z)-.12,sx:height*.28,sy:height,ry:a,c:tint('young',hash2(x,z))});
+    }
+  }
   // only trees near a rideable line cast shadows the rider can see; deep forest skips the shadow pass (phones)
   for (const k in kinds) { const near = [], far = [];
-    for (const it of kinds[k]) (lineDist(it.x, it.z) < 95 ? near : far).push(it);
-    instanceChunks(TREE_GEO[k], treeMat, near, { h: 1 }); instanceChunks(TREE_GEO[k], treeMat, far, { h: 1, shadow: false }); }
+    for (const it of kinds[k]) (lineDist(it.x, it.z) < 32 ? near : far).push(it);
+    const distant = k==='fir' ? distantFir : k==='spruce' ? distantPine : k==='young' ? crown : TREE_GEO[k];
+    const silhouette = k==='fir' ? fullCrown : k==='spruce'||k==='young' ? crown : k==='larch' ? TREE_GEO.snag : TREE_GEO[k];
+    instanceChunks(TREE_GEO[k],treeMat,near,{h:1,distant:silhouette});
+    instanceChunks(distant,treeMat,far,{h:1,shadow:false,distant:silhouette});
+  }
   window.__treeCounts = Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, v.length]));
 }
 // Space blue pole pairs by distance ridden. Look ahead through the bend so the
@@ -2919,6 +3066,7 @@ function frame(t) {
   $('speed').firstChild.nodeValue = Math.round(st.spd * 3.6);
   $('progFill').style.width = clamp(st.u / L * 100, 0, 100) + '%';
   if (flashT > 0) { flashT -= dt; if (flashT <= 0) $('flash').style.opacity = 0; }
+  updateTreeDetail(st.u);
   skyline.position.copy(camera.position);
   renderer.render(scene, camera);
 }
