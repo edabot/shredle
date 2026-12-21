@@ -1902,8 +1902,10 @@ const boardHalfWidth = 0.15, boardBaseY = 0.006, contactLength = 0.58;
     const hh = mesh(new THREE.BoxGeometry(0.04, 0.22, 0.17), mat.strap, foot); hh.position.set(-0.142, 0.20, 0); // highback stays on the binding as the shin tilts
   }
   // Fabric follows the joint axis. Rounded ends and gathered folds hide the IK seams.
-  function limb(r0,r1,m) {
+  function limb(r0,r1,m,closeWrist=false) {
     const profile = [[0,.88],[.09,1],[.27,1.07],[.53,1.02],[.69,1.05],[.74,.96],[.81,1.06],[.94,1],[1,.9]];
+    // Turn the cuff inward to the wrist axis so a bent glove never exposes the sleeve.
+    if (closeWrist) profile.push([1,.82],[1,0]);
     const geo = new THREE.LatheGeometry(profile.map(([y,f]) =>
       new THREE.Vector2((r0+(r1-r0)*y)*f,y)),16);
     const p = geo.attributes.position;
@@ -1911,6 +1913,11 @@ const boardHalfWidth = 0.15, boardBaseY = 0.006, contactLength = 0.58;
       const y = p.getY(i), a = Math.atan2(p.getZ(i),p.getX(i));
       const fold = Math.sin(Math.PI*y)*Math.sin(3*a+5*y);
       p.setXYZ(i,p.getX(i)*(1+.045*fold),y+.033*fold,p.getZ(i)*.94);
+    }
+    if (closeWrist) {
+      // Match the final lathe ring exactly to the first at the wrap seam.
+      const seam = p.count - profile.length;
+      for (let i=0;i<profile.length;i++) p.setXYZ(seam+i,p.getX(i),p.getY(i),p.getZ(i));
     }
     geo.computeVertexNormals();
     return mesh(geo,m);
@@ -1923,7 +1930,7 @@ const boardHalfWidth = 0.15, boardBaseY = 0.006, contactLength = 0.58;
   RIG.upper = [limb(0.104, 0.083, mat.jacket), limb(0.104, 0.083, mat.jacket)];
   RIG.fore = [limb(0.09, 0.072, mat.jacket), limb(0.09, 0.072, mat.jacket)];
   RIG.elbow = [ball(0.08, mat.jacket), ball(0.08, mat.jacket)];
-  RIG.wrist = [limb(0.072, 0.074, mat.trim), limb(0.072, 0.074, mat.trim)]; // sleeve cuffs
+  RIG.wrist = [limb(0.072, 0.074, mat.trim, true), limb(0.072, 0.074, mat.trim, true)]; // sleeve cuffs
   RIG.hand = [new THREE.Group(), new THREE.Group()];
   for (const h of RIG.hand) { // a mitten: palm along the forearm, thumb to the side
     body.add(h);
@@ -2070,7 +2077,7 @@ function poseRider(dt, tuck, t, yaw = 0) {
   const L = pose.land; L.t += dt;
 
   // ---- what the body is doing
-  const inAir = st.air && st.airT > 0.2, crashing = st.crash > 0 || st.tumble;
+  const crashing = st.crash > 0 || st.tumble, inAir = !crashing && st.air && st.airT > 0.2;
   const flipping = inAir && Math.abs(pose.flipRate) > 1.5, spinning = inAir && !flipping && Math.abs(pose.spinRate) > 1.5;
   let tti = 9; // seconds until the board touches down
   if (inAir) { const above = Math.max(0, st.y - hw(st.x, st.z)); tti = (st.vy + Math.sqrt(st.vy * st.vy + 2 * G * above)) / G; }
@@ -2096,7 +2103,10 @@ function poseRider(dt, tuck, t, yaw = 0) {
   if (inAir) cT = 0.62 + wT * 0.42 + wG * 0.34 + wS * 0.1 - wR * 0.5;
   else cT = 0.41 + Math.abs(ln) * 0.21 + Math.min(st.spd / 35, 1) * 0.1 + wC * (0.36 + charge * 0.3);
   if (skid > 0) cT += skid * (.27 + .57*smooth(st.spd/8) - cT);
-  if (crashing) cT = 0.75;
+  if (crashing) {
+    const brace = st.tumble ? .98 : .94 - .61*fall.slide;
+    cT = brace + .12*Math.sin(fall.recover*Math.PI) - .42*fall.recover;
+  }
   let cf = SP.hipF, cz = SP.hipZ; // one rebound after an ordinary landing
   if (inAir) cz = 0.75; // the air poses shouldn't bob
   else if (L.kind === 'perfect' && L.t < 1.4) { cf = 1.7; cz = 1; } // critically damped: a smooth, deep absorb and a clean rise, no bounce
@@ -2139,13 +2149,13 @@ function poseRider(dt, tuck, t, yaw = 0) {
 
   // ---- torso: bend from the hips; flips and grabs fold it, the landing reach straightens it
   const bT = 0.2 + c * 0.45 + (ln < 0 ? -ln * 0.12 : 0) - (ln > 0 ? ln * 0.08 : 0) + wW * 0.22 + wT * .35 * (1-wG) + wG * .88 - wR * 0.25;
-  const bend = sprStep(pose.bend, crashing ? 0.6 : bT, SP.torsoF, SP.torsoZ, dt);
+  const bend = sprStep(pose.bend, crashing ? .88-.62*fall.slide+.18*Math.sin(fall.recover*Math.PI)-.47*fall.recover : bT, SP.torsoF, SP.torsoZ, dt);
   const roll = sprStep(pose.roll, -ln * 0.08 + wob * 0.3 * Math.sin(wobT), SP.torsoF, SP.torsoZ, dt);
   const T = RIG.torso; T.rotation.order = 'YXZ';
   T.position.set(J.hip.x, J.hip.y + 0.04, J.hip.z);
   // Turn the reaching shoulder back and down for a heel-edge grab.
   const heelTurn = grabPose.grip === heelGrip ? (grabPose.hand ? 1 : -1)*swT*wG : 0;
-  T.rotation.set(roll - .58*heelTurn, ch*(1-wG) + .18*heelTurn, -bend - .1*Math.abs(heelTurn));
+  T.rotation.set(roll + fall.side*.22*fall.slide - .58*heelTurn, ch*(1-wG) + .18*heelTurn, -bend - .1*Math.abs(heelTurn));
   // head: keeps the eyes level as the torso bends; throws back into backflips, tucks into frontflips
   const nod = sprStep(pose.nod, 0.03 + bend * 0.78 + clamp(pose.flipRate * 0.05, -0.45, 0.45) + wW * 0.1, 6, 0.8, dt);
   RIG.head.rotation.set(0, hd - ch*(1-wG), nod, 'ZYX');
@@ -2174,7 +2184,15 @@ function poseRider(dt, tuck, t, yaw = 0) {
   for (let i = 0; i < 2; i++) {
     // switch: the arms swap roles, the tail-side arm leads toward the tail
     poseFor(i, J.tgt); poseFor(1 - i, J.a); J.a.z = -J.a.z; J.tgt.lerp(J.a, (1 - sw) / 2);
-    if (crashing) J.tgt.set(Math.sin(t * 9 + i * 3) * 0.6, 1.2 + Math.cos(t * 7 + i) * 0.4, (i ? -0.7 : 0.7));
+    if (crashing) {
+      const side=i ? -1 : 1, lead=side===fall.side;
+      // Shield the chest on impact, then plant the leading mitten to get up.
+      J.tgt.set(lead ? .5:.28,lead ? .93:1.08,side*(lead ? .37:.27));
+      J.tgt.lerp(J.a.set(fall.back>0 ? .02:.09,lead ? 1.42:.88,side*(lead ? .44:.62)),fall.slide);
+      const push = Math.sin(fall.recover*Math.PI);
+      J.tgt.lerp(J.a.set(fall.back>0 ? -.43 : .44,.48,side*.39),push);
+      J.tgt.lerp(ride[i],smooth((fall.recover-.68)/.32));
+    }
     else if (cheer > 0) { // new best: the lead hand punches the air three times, then stays up; the other hand settles low
       const lead = sw >= 0 ? 0 : 1;
       if (i === lead) J.tgt.lerp(J.a.set(0.24, 1.46 + (pose.cheerT < 1.6 ? Math.max(0, Math.sin(pose.cheerT * 12)) * 0.12 : 0), (i ? -0.34 : 0.34)), cheer);
@@ -2703,17 +2721,18 @@ const fmt = t => { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${
 let state = 'title', countdown = 0, flashT = 0, lastBeep = 4;
 const input = { left: false, right: false, up: false, down: false, boost: false, indy: false, weddle: false, melon: false, stalefish: false };
 function flash(text, hot, dur = 0.7) { const f = $('flash'); f.textContent = text; f.className = hot ? 'hot' : ''; f.style.opacity = 1; flashT = dur; }
-function reset() { recordStart = -1; recordBursts(-1); skid = 0; animResetNext = true; gateBar.rotation.z = 0; resetSim(); trailReset(); pPos.fill(-9999); camInit = false; }
+function reset() { fall.camera = 0; shake = 0; recordStart = -1; recordBursts(-1); skid = 0; animResetNext = true; gateBar.rotation.z = 0; resetSim(); trailReset(); pPos.fill(-9999); camInit = false; }
 function burst(n, up) { for (let i = 0; i < n; i++) emit(st.x + (Math.random() - .5) * 0.8, st.y + 0.3, st.z + (Math.random() - .5) * 0.8, (Math.random() - .5) * 6 + st.bx * 0.4, 1 + Math.random() * up, (Math.random() - .5) * 6 + st.bz * 0.4); }
 ev.crash = type => {
+  startFall(type);
   // the record stops: a vinyl brake, the music cut out under it, then back in as you get up
   const stopK = type === 'tree' || type === 'slam' ? 'vinylstop' : 'tapestop'; // hard hits brake the record; softer wipeouts wind the tape down
   if (audio && audio.smp && audio.smp[stopK] && MUSIC.on) { const vin = stopK === 'vinylstop'; mSmp(stopK, audio.ac.currentTime + 0.01, 0.3, audio.master, 2); duckMusic(0.04, vin ? 0.6 : 0.5); } // both stops play at double speed
   else duckMusic(type === 'slam' ? 0.35 : 0.5, 0.5);
   if (type === 'air') { sndTree(); burst(25, 3); shake = 0.25; }
-  else if (type === 'slam') { burst(80, 5); shake = 0.6; sndGround(1.8); sfxNoise({ delay: 0.14, dur: 0.3, type: 'lowpass', f0: 500, f1: 80, vol: 0.5 }); oof(0.05, 0.85, 0.28); }
-  else if (type === 'tree') { sndTree(); burst(45, 4); shake = 0.35; setTimeout(() => sndGround(1), 470); } // face hits the snow about half a second after the trunk
-  else { burst(35, 4); shake = 0.2; setTimeout(() => sndGround(0.9), 300); oof(0.25, 1.05, 0.18); }
+  else if (type === 'slam') { burst(80, 5); shake = 0.45; sfxNoise({ delay: 0.14, dur: 0.3, type: 'lowpass', f0: 500, f1: 80, vol: 0.5 }); oof(0.05, 0.85, 0.28); }
+  else if (type === 'tree') { sndTree(); burst(45, 4); shake = 0.35; }
+  else { burst(35, 4); shake = 0.2; oof(0.25, 1.05, 0.18); }
 };
 ev.brush = (t, k = 1) => { // snow bursts off the branches as you clip them: a big burst from the crown, a smaller one lower down
   sfxSmp('fx_puff', 0.1 * k + 0.05, 1.15);
@@ -2953,7 +2972,100 @@ if (matchMedia('(pointer:coarse)').matches) $('hint').textContent = 'Hold left /
 addEventListener('blur', () => { if (live()) clearActions(); });
 
 // ---------------- render loop ----------------
-const tumble = { x: 0, y: 0, z: 0 }; let shake = 0, skid = 0, camBoost = 0;
+// Wipeouts rotate around the hips. Keep the incoming board orientation until
+// the first impact, including a partially completed flip or a switch landing.
+const fall = {
+  start:new THREE.Quaternion(), target:new THREE.Quaternion(), angles:new THREE.Euler(0,0,0,'YXZ'),
+  side:1, back:1, power:0, contact:0, hit:false, age:0, slide:0, recover:0, camera:0
+};
+function startFall(type) {
+  fall.start.copy(trickG.quaternion);
+  const lateral = st.bx*Math.cos(st.th)-st.bz*Math.sin(st.th);
+  const velocity = Math.hypot(st.bx,st.bz);
+  fall.power = clamp(velocity/12,.35,1);
+  fall.side = Math.sign(lateral || pose.spinRate || st.steer || Math.cos(st.stance));
+  fall.back = type==='tree' ? 1 : Math.sign(pose.flipRate || pose.spinRate || -1);
+  fall.age=0; fall.hit=false;
+  fall.contact = type==='slam' ? .13 : (type==='tree' ? .34 : .28)-.09*fall.power;
+  breakTrail();
+}
+function updateFall(dt) {
+  const active = st.tumble || st.crash>0;
+  fall.camera += ((active ? 1 : 0)-fall.camera)*(1-Math.exp(-dt*(active?10:5)));
+  fall.slide=fall.recover=0;
+  if (!active) return;
+  fall.age += dt;
+  const side=fall.side, power=fall.power;
+  if (st.tumble) {
+    const spin=fall.age*(3+power*4);
+    fall.target.setFromEuler(fall.angles.set(spin*.82,side*spin*.59,side*.65*Math.sin(spin)));
+    trickG.quaternion.copy(fall.target).multiply(fall.start);
+    return;
+  }
+  const age=st.crashDur-st.crash, since=age-fall.contact;
+  const recover=smooth(1-st.crash/.54), down=smooth(age/fall.contact);
+  fall.slide=down*(1-recover);
+  fall.recover=recover;
+  const rebound=since>0 ? Math.sin(since*15)*Math.exp(-since*6)*power : 0;
+  const twist=side*(.42+.46*power+.16*smooth(since/.55));
+  const lean=fall.back>0 ? 1.72 : -1.67;
+  // Drop one shoulder first, roll onto the jacket, then pull the knees in.
+  fall.target.setFromEuler(fall.angles.set(
+    side*(.39-.3*smooth(since/.35)+.24*rebound),
+    st.stance+twist, lean-fall.back*.54*rebound));
+  trickG.quaternion.copy(fall.start).slerp(fall.target,down);
+  fall.target.setFromEuler(fall.angles.set(0,st.stance,0));
+  trickG.quaternion.slerp(fall.target,recover);
+  if (since>=0 && !fall.hit) {
+    fall.hit=true;
+    burst(RM.on?12:Math.round(32+power*55),2+power*2);
+    shake=Math.max(shake,.15+.22*power);
+    sndGround(.62+power*.63);
+  }
+  const speed=Math.hypot(st.bx,st.bz);
+  if (since>=0 && speed>1 && !RM.on) {
+    const n=Math.min(24,dt*speed*18*fall.slide);
+    for(let i=0;i<Math.floor(n+Math.random());i++){
+      const spread=(Math.random()-.5)*1.15;
+      emit(st.x+spread*st.bz/speed,st.y+.09,st.z-spread*st.bx/speed,
+        st.bx*.19+spread*st.bz*.6,.3+Math.random()*1.6,st.bz*.19-spread*st.bx*.6);
+    }
+  }
+}
+// Find the lowest support point on the local snow surface as the board lifts.
+// Only run this during a fall. Both boots remain in their bindings.
+const support = new THREE.Vector3();
+function groundFall() {
+  if (!st.tumble && st.crash<=0) return;
+  rigG.updateWorldMatrix(true,true);
+  let offset=-Infinity;
+  function touch(node,x,y,z,r) {
+    support.set(x,y,z).applyMatrix4(node.matrixWorld);
+    offset=Math.max(offset,hw(support.x,support.z)+r-support.y);
+  }
+  for(const side of [-1,1]) for(const end of [-1,1]) {
+    touch(rigG,side*boardHalfWidth,boardBaseY,end*contactLength,0);
+    touch(rigG,side*.135,.045,end*.70,0);
+    touch(rigG,side*.055,.095,end*.77,0);
+  }
+  touch(RIG.head,0,.035,0,.14);
+  touch(RIG.hips,0,0,0,.17);
+  touch(RIG.torso,0,.34,0,.19);
+  for(let i=0;i<2;i++){
+    touch(RIG.knee[i],0,0,0,.112);
+    touch(RIG.shoulder[i],0,0,0,.1);
+    touch(RIG.elbow[i],0,0,0,.08);
+    touch(RIG.hand[i],0,.06,0,.058);
+  }
+  if(st.tumble) offset=Math.max(0,offset);
+  else {
+    const t=st.crashDur-st.crash-fall.contact;
+    const hop=t<0 ? Math.sin(Math.PI*fall.slide)*.13 : Math.max(0,Math.sin(t*15))*Math.exp(-t*5)*.26;
+    offset+=hop*fall.power;
+  }
+  rider.position.y+=offset*(st.tumble ? 1 : 1-smooth((fall.recover-.85)/.15));
+}
+let shake = 0, skid = 0, camBoost = 0;
 const prevS = { x: 0, y: 0, z: 0, th: 0 };
 let camInit = false, camY = 0, camYaw = 0, pitch = 0; const camPos = new THREE.Vector3(), look = new THREE.Vector3(), camTarget = new THREE.Vector3();
 function resize() { const w = innerWidth, hh = innerHeight; renderer.setSize(w, hh, false); camera.aspect = w / hh; camera.updateProjectionMatrix(); }
@@ -2980,32 +3092,15 @@ function frame(t) {
   skid = st.finished && !st.air && st.crash <= 0 ? brakeTurn() : 0;
   // Either stance finishes facing downhill (+x along travel), with heels uphill.
   const pivot = (Math.cos(st.stance) >= 0 ? -1 : 1) * Math.PI/2 * skid;
-  trickG.rotation.set(-st.flip + tumble.x, st.stance + st.spin + tumble.y + pivot, tumble.z);
+  trickG.rotation.set(-st.flip, st.stance + st.spin + pivot, 0);
+  updateFall(dt);
   const visAir = st.air && st.airT > 0.2;
   const pTarget = visAir ? clamp(-Math.atan2(st.vy, Math.max(st.spd, 1)) * 0.6, -0.5, 0.7) : -Math.atan(hx * sx + hz * sz);
   pitch += (pTarget - pitch) * Math.min(1, dt * (visAir ? 3 : 9));
   rider.rotation.set(pitch, RTH, -(1-skid) * st.steer * 0.5 * Math.min(1, st.spd / 8));
   const tuck = state === 'run' && input.down && !st.air;
   poseRider(dt, tuck, t / 1000, RTH);
-  // wipeouts: tree = bounce back then face plant; air hit = wild spin, slam, roll; crooked landing = pitch forward
-  const ease = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); }, easeIn = x => { x = clamp(x, 0, 1); return x * x; };
-  let tilt = 0, lift = 0, roll = 0;
-  if (st.tumble) { tumble.y += dt * 11; tumble.x += dt * 7.5; tumble.z = Math.sin(t * 0.004) * 0.7; }
-  else if (st.crash > 0) {
-    const p = 1 - st.crash / st.crashDur, ty = st.crashType;
-    if (ty === 'tumble') {
-      if (p < 0.4) { tumble.x += dt * 12 * (1 - p / 0.4); lift = 0.45; if (Math.random() < dt * 9) { burst(14, 3); sndGround(0.35); } }
-      else { const k = Math.min(1, dt * 10); for (const ax of ['x', 'y', 'z']) tumble[ax] += (Math.round(tumble[ax] / TAU) * TAU - tumble[ax]) * k; }
-      tilt = p < 0.4 ? 0 : p < 0.5 ? -1.45 * ease((p - 0.4) / 0.1) : p < 0.82 ? -1.45 : -1.45 * (1 - ease((p - 0.82) / 0.18));
-    } else {
-      const r0 = ty === 'tree' ? 0.12 : 0, fallEnd = r0 + 0.2;
-      if (p < r0) tilt = 0.5 * ease(p / r0); // knocked back off the trunk
-      else if (p < fallEnd) tilt = (ty === 'tree' ? 0.5 : 0) + (-1.45 - (ty === 'tree' ? 0.5 : 0)) * easeIn((p - r0) / 0.2); // ...then over onto the face
-      else if (p < 0.72) tilt = -1.45; else tilt = -1.45 * (1 - ease((p - 0.72) / 0.28));
-      if (ty === 'tree') lift = Math.sin(clamp(p / 0.32, 0, 1) * Math.PI) * 0.45;
-    }
-    lift += Math.max(0, -tilt) / 1.45 * 0.34 + Math.max(0, tilt) * 0.15; // lie on the snow, not in it
-  } else { tumble.x = tumble.y = tumble.z = 0; }
+  let tilt = 0, lift = 0;
   if (skid > 0) {
     const bite = skid * smooth(st.spd/6);
     tilt += .08*skid + .39*bite;
@@ -3022,6 +3117,7 @@ function frame(t) {
   }
   rigG.rotation.z = tilt; rigG.position.y = -0.8 + lift;
   trickG.position.y = 0.8;
+  groundFall();
   ghostRecord(); ghostShow();
   // spray + trail
   const carve = Math.abs(st.rate) * st.spd;
@@ -3036,7 +3132,7 @@ function frame(t) {
   // camera
   { const ph = phiAt(st.u), tgt = ph + wrapA(RTH - ph) * (st.air ? 0.6 : 0.88); if (!camInit) camYaw = tgt; else camYaw += wrapA(tgt - camYaw) * Math.min(1, dt * (st.air ? 3 : 5.5)); } // the camera turns with you through the bends (a little calmer in the air, where you spin)
   camBoost += ((st.boostT > 0 ? 1 : 0) - camBoost) * (1 - Math.exp(-dt * (st.boostT > 0 ? 2.5 : 1.2))); // eases out while a boost runs, back in after
-  const back = 2.5 + Math.min(st.spd, 30) * 0.02 + camBoost * 2.2; // close chase camera, just over the shoulder; pulled back during a boost
+  const back = 2.5 + (RM.on ? 0 : fall.camera*.95) + Math.min(st.spd, 30) * 0.02 + camBoost * 2.2; // close chase camera, just over the shoulder; pulled back during a boost
   const tx = RX - Math.sin(camYaw) * back, tz = RZ - Math.cos(camYaw) * back;
   const ty = Math.max(hw(tx, tz) + 0.7, RY + 1.45 + camBoost * 0.5);
   if (!camInit) { camY = ty; camInit = true; } else camY += (ty - camY) * (1 - Math.exp(-dt * 8));
@@ -3045,7 +3141,9 @@ function frame(t) {
   camera.position.copy(camPos);
   if (shake > 0.001) { const k = RM.on ? 0 : shake; camera.position.x += Math.sin(t * 0.051) * 0.5 * k; camera.position.y += Math.sin(t * 0.069) * 0.5 * k; shake *= Math.max(0, 1 - dt * 5); } else shake = 0;
   const lx = RX + Math.sin(camYaw) * 6, lz = RZ + Math.cos(camYaw) * 6;
-  look.set(lx, Math.min(Math.max(hw(lx, lz) + 0.9, RY - 3), camY - 0.9), lz); camera.lookAt(look); // look point eased with the camera, so bumps don't jerk the view
+  look.set(lx, Math.min(Math.max(hw(lx, lz) + 0.9, RY - 3), camY - 0.9), lz);
+  if (!RM.on) look.y -= fall.camera*.68;
+  camera.lookAt(look); // look point eased with the camera, so bumps don't jerk the view
   fovKick *= Math.exp(-dt * 2.2); const fov = 62 + Math.min(st.spd / 30, 1) * 16 + (RM.on ? 0 : fovKick); if (Math.abs(camera.fov - fov) > 0.05) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 3); camera.updateProjectionMatrix(); }
   sun.position.set(st.x + SUN_DIR.x * 90, st.y + SUN_DIR.y * 90, st.z + SUN_DIR.z * 90); sun.target.position.set(st.x, st.y, st.z); // one low sun, raking across the run
   if (Math.abs(st.u - L) < 260) { const hype = st.finished ? 1.6 : 1;
