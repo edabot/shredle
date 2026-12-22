@@ -128,7 +128,7 @@ After a crash you get up with a push, facing down the nearest line. Crash twice 
 
 - **The seed is for course content only.** Effects, particles and other decoration use their own randomness, so they can't change the course.
 - **Simulation is separate from looks.** All course generation and physics sit between `//#SIM-START` and `//#SIM-END` in `index.html`, with no rendering code. Anything changed there changes race times.
-- **The rider bot** (`node tools/tests/rbot.js index.html <date>`) rides every difficulty and reports times, crashes and shortcut use. Run it before and after any simulation change. The current baseline is zero crashes on the main route at all four difficulties.
+- **The rider bot** (`node tools/tests/rbot.js index.html <date>`) rides every difficulty and reports times, crashes and shortcut use. Run it before and after any simulation change. On 2026-12-21, the current bot baseline is zero main-route crashes on green, blue and black, and one on double black; the double-black shortcut run also has one crash.
 
 ## Open questions
 
@@ -144,4 +144,24 @@ Nothing in the repo records these decisions yet:
 
 ## Playtesting
 
-No one outside development has played the game yet. Record playtest findings here: what players tried, where they got confused or frustrated, and what made them want another run.
+### December 2026: course feel and readability
+
+- **Keep the rider engaged.** Long periods where a rider can coast without input feel dull, including when a winding centerline can be cut straight through. Measure the full rideable corridor and playtest both routes and the merge after each shortcut.
+- **Different difficulties need different rhythms.** Green can use long, consistent turns with occasional steering taps. Black and double black should demand more frequent line choices; trees, turns and route decisions should create urgency, with brief recovery stretches.
+- **Turns and forks make the mountain fun.** The December 10 double-black course felt more fun to the player. Its turns and route choices contributed to a sense of urgency. Avoid assuming that more trees alone will recreate that feeling.
+- **Narrower channels can work on easy runs.** A consistent, readable turn can feel good even with less width. Blend width changes gradually and keep jumps and landings clear.
+- **Berms belong on the outside of tighter turns.** Their visual snow surface must match the terrain used by the physics. Keep their transitions smooth and fade them near forks and jumps.
+- **A shortcut must be interesting after the fork.** The November 15 black shortcut initially had long easy stretches, including after the merge. Add line choices along the branch and inspect its exit, while preserving room to land jumps.
+- **Tune around difficulty, not just crash counts.** Try increasing challenge until the rider bot begins to crash, then ease back and playtest. The player enjoyed December 10 double black even though the bot crashed on it. Bot crashes are a signal to investigate, not proof that a course is unfair; obstacle spacing does not produce a monotonic crash rate.
+- **Make landmarks visible.** Resort objects set far back from the trail were barely noticeable. Place visual landmarks immediately beside the trail where their footprints and jump landings remain clear. These objects are scenery and do not collide with riders. Orange left-side and blue right-side poles help show the course edges.
+- **Keep buildings grounded.** Sampling terrain only at a cabin's center can leave its downhill side floating. Sample its footprint and extend a foundation to the snow.
+- **Boost pickups require real air.** A brief physics micro-hop can look grounded, so pickup eligibility requires airtime and clearance. Once the rider is airborne, the pickup's horizontal radius extends upward so a large jump isn't penalized.
+- **Keep music present during effects.** Deep crash ducking, record-stop sounds and heavy big-air thinning made the soundtrack seem to stop. Keep music audible through impacts, pickups and jumps.
+
+### Using the bots
+
+- `node tools/tests/rbot.js index.html <date>` runs the normal rider bot on each difficulty and both route strategies. Its rapid corrections can overstate how much steering a person needs; an obstacle avoidance target does not prove a rider had to avoid it.
+- `node tools/tests/boring-bot.cjs index.html <date> <0-3> <main|shortcuts>` samples no-input attempts from the regular bot's route, then accepts one only if the bot finishes the full run without crashing. It reports grounded time and distance; airborne time does not count. It samples positions rather than finding every possible line, and can miss a longer lull.
+- `node tools/tests/straights.cjs index.html <days> <start-date>` estimates straight paths through the main piste and checks obstacle trees. It samples geometry rather than rider physics and does not cover shortcut corridors.
+- `node tools/tests/tune-difficulty.cjs index.html <date>...` compares expert branch spacings on the same seeds. Review both crashes and missed shortcuts, then validate in game; do not select a spacing from one bot result alone.
+- Temporary playtest copies and recordings in `/private/tmp/shredle-playtest/` are not the game source. Rebuild them after course changes before drawing conclusions from a replay.
