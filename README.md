@@ -32,6 +32,7 @@ and flip, Space to fire a banked boost, R back to the menu, N toggles music.
 | `assets/source/` | The original Pixabay downloads, untrimmed, for re-cutting. |
 | `music/midi/` | The eight songs in the game, as MIDI. |
 | `music/MIDI-spec.md` | The spec to hand to a composer or AI tool when making new songs. |
+| `docs/design.md` | The game design: pillars, daily loop, course, tricks, fairness and open questions. |
 | `docs/midi-web-audio-soundtrack.SKILL.md` | The MIDI-to-Web-Audio workflow, written up as a skill. |
 | `tools/tests/` | Node checks that run the course and physics headless. |
 | `tools/preview/` | Playwright scripts: screenshots, performance, audio renders, level and click checks. |

@@ -319,9 +319,11 @@ const BR_W = clamp(D.W * 0.6, 5.5, 8), BR_CLEAR = D.W + (D.WA ?? 3) * 0.5 + BR_W
   };
   const flavs = ['trees', 'moguls', 'gap']; for (let k = 2; k > 0; k--) { const m = Math.floor(rand() * (k + 1)); [flavs[k], flavs[m]] = [flavs[m], flavs[k]]; }
   const want = diffIdx ? 3 : 2, picked = [], A0 = [4, 5, 6, 6.5][diffIdx];
-  for (const [, i, j] of cands) {
+  // Preserve the established layout first. If an expert course has fewer than
+  // three branches, try fitting another with a smaller (still separate) gap.
+  for (const branchGap of diffIdx === 3 ? [60, 30] : [60]) for (const [, i, j] of cands) {
     if (picked.length >= want) break;
-    if (!picked.every(b => P[j][1] < b.za - 60 || P[i][1] > b.zb + 60)) continue;
+    if (!picked.every(b => P[j][1] < b.za - branchGap || P[i][1] > b.zb + branchGap)) continue;
     const lam = R(85, 110), ph = R(0, TAU); let br = null;
     const side = Math.sign(P[(i + j) >> 1][0] - (P[i][0] + P[j][0]) / 2) || 1; // the main run bulges this way; the branch may bulge the other
     // grow the branch outward until it's nearly as long as the main line (about 85%), so neither way is a free win
@@ -355,7 +357,16 @@ const mainKZ = [BIG_Z];
 }
 const baseX = cx; // kickers sit on the main run's line
 const wPh = R(0, TAU);
-const Wz = z => D.W + (D.WA ?? 3) * Math.sin(TAU * z / 170 + wPh) * (1 - smooth((z - L + 80) / 40)) + (z < 200 ? 6 * (1 - z / 200) : 0) + 14 * smooth((z - L + 50) / 60); // opens into a wide finish area
+// Narrow the middle of sustained bends gradually, leaving more room on easier runs.
+// The protected start and finish stay wide; signs and collision use this same width.
+const Wz = z => {
+  const base = D.W + (D.WA ?? 3) * Math.sin(TAU * z / 170 + wPh) * (1 - smooth((z - L + 80) / 40)) + (z < 200 ? 6 * (1 - z / 200) : 0) + 14 * smooth((z - L + 50) / 60);
+  const before = Math.atan((cx(z) - cx(z - 24)) / 24), after = Math.atan((cx(z + 24) - cx(z)) / 24);
+  const bend = smooth((Math.abs(wrapAngleWidth(after - before)) - .05) / .3);
+  const zone = smooth((z - LOCK_START - 15) / 90) * (1 - smooth((z - (L - LOCK_END - 90)) / 90));
+  return base - [6, 5, 3, 0][diffIdx] * bend * zone;
+};
+function wrapAngleWidth(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
 
 const spIdx = z => clamp((z - Z0) / 2, 0, SPN - 1.001);
 const phiAt = z => { const f = spIdx(z), i = Math.floor(f), t = f - i; return SPphi[i] * (1 - t) + SPphi[i + 1] * t; };
@@ -419,12 +430,35 @@ function kick(x, z) {
   return y;
 }
 
+// Bank the outside of sustained tight turns. Derive turn direction from the
+// world-space run, then fade berms out near jumps, forks and the protected ends.
+// This is part of the terrain height used by both physics and rendering.
+const bermTurn = new Float32Array(L + 1);
+{
+  const heading = z => { const a=toW(cx(z-4),z-4), b=toW(cx(z+4),z+4); return Math.atan2(b[0]-a[0],b[1]-a[1]); };
+  for(let z=0;z<=L;z++) {
+    const before=heading(z-18), after=heading(z+18);
+    const turn=Math.atan2(Math.sin(after-before),Math.cos(after-before));
+    const strength=smooth((Math.abs(turn)-0.2)/0.5);
+    const ends=smooth((z-LOCK_START-30)/65)*(1-smooth((z-(L-LOCK_END-65))/65));
+    let clear=1;
+    for(const k of kickers) clear=Math.min(clear, smooth((Math.abs(z-(k.z+20))-45)/25));
+    for(const q of shortcuts) clear=Math.min(clear, smooth((Math.abs(z-q.za)-28)/25),smooth((Math.abs(z-q.zb)-28)/25));
+    bermTurn[z]=-Math.sign(turn)*strength*ends*clear;
+  }
+}
+function bermHeight(d, z) {
+  const u=clamp(z,0,L-0.001), i=Math.floor(u), f=u-i, bank=bermTurn[i]*(1-f)+bermTurn[i+1]*f;
+  if(!bank) return 0;
+  const w=Wz(z), out=d*Math.sign(bank), rise=smooth((out-w*.4)/(w*.75));
+  return [0.65,0.9,1.15,1.35][diffIdx]*Math.abs(bank)*rise;
+}
 // --- terrain height: valleys around each corridor, ridge between them
 function corridor(x, z) {
   const dM = dMain(x, z), adM = Math.abs(dM);
   const eM = Math.max(0, adM - Wz(z)); // banked berms just outside the groomed run
   const a0 = Wz(z) + 10, bowl = adM <= a0 ? 0.00096 * adM * adM : 0.00096 * (a0 * a0 + (adM * adM - a0 * a0) / 3); // the run and its berm keep their shape; the valley sides beyond rise a third as fast
-  let v = bowl + (eM < 10 ? 0.015 * eM * eM : 1.5 + 0.3 * (eM - 10) + 0.0024 * (eM - 10) ** 2), best = null, e = 0; // a low bank at the edge (1.5 m over 10 m), then the valley sides rise gently // walls only ever steepen: a bank that turns you back, never a crest that launches you
+  let v = bermHeight(dM, z) + bowl + (eM < 10 ? 0.015 * eM * eM : 1.5 + 0.3 * (eM - 10) + 0.0024 * (eM - 10) ** 2), best = null, e = 0; // a low bank at the edge (1.5 m over 10 m), then the valley sides rise gently // walls only ever steepen: a bank that turns you back, never a crest that launches you
   for (const s of shortcuts) {
     if (z < s.za || z > s.zb) continue;
     const d = Math.abs(dSc(s, x, z)), ex = Math.max(0, d - s.w), vs = 0.0015 * d * d + (ex < 10 ? 0.015 * ex * ex : 1.5 + 0.3 * (ex - 10) + 0.0024 * (ex - 10) ** 2) - scDrop(s, z); // the same low bank as the main run, then gentle sides
@@ -494,6 +528,64 @@ for (const s of shortcuts) {
   else { const n = 0; let t = 0; while (t < n * 10 && trees.filter(q => q.sc === s).length < n) { t++; const z = R(s.za + 30, s.zb - 25), x = csx(s, z) + R(-s.w + 1.5, s.w - 1.5); if (!nearKicker(x, z)) trees.push({ x, z, s: R(0.9, 1.1), obst: true, sc: s }); } }
 }
 { let tries = 0, placed = 0; while (placed < D.obst && tries < 4000) { tries++; const z = R(LOCK_START + 20, L - 80); if (Wz(z) < 7.5) continue; const d = R(Math.min(5, Wz(z) - 2.5), Wz(z) - 2) * (rand() < 0.5 ? -1 : 1), x = cx(z) + d / cosA(z); if (nearKicker(x, z) || shortcuts.some(s => z > s.za - 30 && z < s.zb + 30 && Math.abs(dSc(s, x, z)) < s.w + 3)) continue; trees.push({ x, z, s: R(0.9, 1.3), obst: true }); placed++; } }
+// Double-black routes: find straight lines through each full corridor, then put a
+// single tree on the longest clear line. Recheck after each placement. Keep trees
+// away from jumps, forks, existing trees, and the opening/finish recovery zones.
+if (diffIdx === 3) {
+  const routes = [{ a: LOCK_START + 30, b: L - LOCK_END - 20, center: cx, width: Wz, cosine: cosA, main: true },
+    ...shortcuts.map(s => ({ a: s.za + 55, b: s.zb - 55, center: z => csx(s, z), width: () => s.w, cosine: z => scCos(s, z), branch: s }))];
+  const occupied = (x, z) => trees.some(t => t.obst && Math.abs(t.z-z)<14 && Math.hypot(t.x-x,t.z-z)<14);
+  for (const route of routes) for (let attempt = 0; attempt < 4; attempt++) {
+    const rows = []; for (let z=route.a; z<=route.b; z+=25) rows.push({z, points:[-.7,0,.7].map(f => toW(route.center(z)+f*route.width(z)/route.cosine(z),z))});
+    let best = null;
+    for (let i=0;i<rows.length;i++) for (let j=i+4;j<rows.length;j++) for (const a of rows[i].points) for (const b of rows[j].points) {
+      const distance=Math.hypot(b[0]-a[0],b[1]-a[1]); if(distance<130 || (best && distance<=best.distance)) continue;
+      let valid=true; const n=Math.ceil(distance/10);
+      for(let k=1;k<n && valid;k++) { const f=k/n, X=a[0]+(b[0]-a[0])*f, Z=a[1]+(b[1]-a[1])*f, [x,z]=toV(X,Z);
+        if(z<route.a || z>route.b || Math.abs((x-route.center(z))*route.cosine(z))>route.width(z)-1) {valid=false;break;}
+        for(const t of trees) if(t.obst && Math.abs(t.z-z)<5) {const [tx,tz]=toW(t.x,t.z); if(Math.hypot(X-tx,Z-tz)<1.5) {valid=false;break;} }
+      }
+      if (!valid) continue;
+      // Try several points around the middle; never obstruct a takeoff or landing.
+      for (const f of [.5,.4,.6,.3,.7]) { const [x,z]=toV(a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f);
+        if (nearKicker(x,z) || occupied(x,z) || (route.main && shortcuts.some(q=>z>q.za-35 && z<q.zb+35)) || (!route.main && Math.abs(dMain(x,z))<Wz(z)+5)) continue;
+        best={distance,x,z}; break;
+      }
+    }
+    if(!best) break;
+    trees.push({x:best.x,z:best.z,s:1.1,obst:true});
+  }
+  // Even when a branch bends on paper, a centered rider can miss its features.
+  // Place a few alternating trees on each expert branch, clear of jumps and joins.
+  for (const branch of shortcuts) {
+    let side = -1;
+    for (let z = branch.za + (branch.flav === 'gap' ? 55 : 65); z < branch.zb - 45; z += branch.flav === 'gap' ? 24 : 45) {
+      const x = csx(branch,z) + side * 1.6 / scCos(branch,z);
+      if (nearKicker(x,z) || occupied(x,z) || Math.abs(dMain(x,z)) < Wz(z)+5) continue;
+      trees.push({x,z,s:1.05,obst:true}); side = -side;
+    }
+  }
+}
+// Add visible line choices to black-diamond branches.
+// Leave entry, exit and jump/landing approaches clear; alternate sides.
+if (diffIdx === 2) {
+  for (const branch of shortcuts) {
+    if (branch.flav === 'trees') continue;
+    let side = -1; const spacing = 18;
+    for (let z=branch.za+55; z<branch.zb-35; z+=spacing) {
+      const x=csx(branch,z)+side*1.1/scCos(branch,z);
+      if (nearKicker(x,z) || Math.abs(dMain(x,z))<Wz(z)+5 || trees.some(t=>t.obst && Math.hypot(t.x-x,t.z-z)<15)) continue;
+      trees.push({x,z,s:1.05,obst:true}); side=-side;
+    }
+    // A branch should not feed straight into a long empty runout. Give riders
+    // room to merge, then place trees with a clear line on either side.
+    for (let z=branch.zb+55, n=0; z<Math.min(branch.zb+140,L-80); z+=55,n++) {
+      const x=cx(z)+(n%2 ? 1 : -1)*1.2/cosA(z);
+      if(nearKicker(x,z) || shortcuts.some(q=>q!==branch && z>q.za-30 && z<q.zb+25) || trees.some(t=>t.obst && Math.hypot(t.x-x,t.z-z)<15)) continue;
+      trees.push({x,z,s:1.05,obst:true});
+    }
+  }
+}
 // --- boost lines: three narrow kickers per course, each at the inside edge of a bend, aimed across the tree-covered
 // hill inside it. Hit one straight at about 20 m/s and you fly over the hill, cut out the turns, and pass through a
 // floating B (a 5 s boost you fire with Space). No random draws here, so the rest of the course is unchanged.
@@ -693,7 +785,7 @@ function step(inp, running) {
     // bogged down in the powder off the groomed snow: straight back to the line, no slow wade out
     if (running && st.crash <= 0 && st.spd < 4 && !clearAt(st.v, st.u, 4)) { st.slowT = (st.slowT || 0) + DT; if (st.slowT > 0.3) { st.slowT = 0; respawn(); } } else st.slowT = 0; }
   // fly through a floating B to bank a boost (10 m reach, in the air only)
-  for (let i = 0; i < boostPads.length; i++) { const B = boostPads[i].B; if (!st.gotB[i] && st.air && Math.hypot(st.x - B[0], st.y + 0.9 - B[1], st.z - B[2]) < 10) { st.gotB[i] = true; st.charges++; ev.pickup(i); } }
+  for (let i = 0; i < boostPads.length; i++) { const B = boostPads[i].B; if (!st.gotB[i] && st.air && st.airT > 0.2 && st.y - h(st.v, st.u) > 0.3 && Math.hypot(st.x - B[0], Math.min(0, st.y + 0.9 - B[1]), st.z - B[2]) < 10) { st.gotB[i] = true; st.charges++; ev.pickup(i); } }
   progress(pu, pv);
 }
 function nearestPath() { let p = cx, bd = Math.abs(dMain(st.v, st.u)); for (const s of shortcuts) if (st.u > s.za && st.u < s.zb && Math.abs(dSc(s, st.v, st.u)) < bd) { bd = Math.abs(dSc(s, st.v, st.u)); p = z => csx(s, z); } return p; }
@@ -1186,7 +1278,7 @@ function instanceChunks(geo, mat, items, opts = {}) { // items: { x, z, y, sx, s
   }
   window.__treeCounts = Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, v.length]));
 }
-// Space blue pole pairs by distance ridden. Look ahead through the bend so the
+// Space orange left and blue right pole pairs by distance ridden. Look ahead through the bend so the
 // tighter spacing starts while the rider can still see the approach.
 {
   const marks = [];
@@ -1224,23 +1316,28 @@ function instanceChunks(geo, mat, items, opts = {}) { // items: { x, z, y, sx, s
       const x = cx(z) + side*(Wz(z)+.5)/cosA(z);
       // Leave the shortcut opening clear on the branching side.
       if (shortcuts.some(s => z>s.za-4 && z<s.zb+4 && Math.abs(dSc(s,x,z))<s.w+2)) continue;
-      marks.push([x,z]);
+      marks.push([x,z,side]);
     }
   }
   spHint = savedHint;
-  const pole = mergeParts([
-    [cylU(.085,.085,1.72,0,6),0x114fce],
-    [cylU(.095,.095,.19,1.72,6),0xffffff],
-    [cylU(.1,.1,.33,1.91,6),0x114fce]
-  ]);
-  const im = new THREE.InstancedMesh(pole,new THREE.MeshStandardMaterial({vertexColors:true}),marks.length);
-  const dummy = new THREE.Object3D();
-  marks.forEach(([x,z],i) => {
-    const [X,Z] = toW(x,z);
-    dummy.position.set(X,hb(x,z)-.08,Z);
-    dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
-  });
-  im.frustumCulled = false; im.castShadow = true; scene.add(im);
+  // Positive valley x is the rider's left when facing downhill.
+  for (const side of [-1,1]) {
+    const color = side === 1 ? 0xf47a18 : 0x114fce;
+    const pole = mergeParts([
+      [cylU(.085,.085,1.72,0,6),color],
+      [cylU(.095,.095,.19,1.72,6),0xffffff],
+      [cylU(.1,.1,.33,1.91,6),color]
+    ]);
+    const sideMarks = marks.filter(m => m[2] === side);
+    const im = new THREE.InstancedMesh(pole,new THREE.MeshStandardMaterial({vertexColors:true}),sideMarks.length);
+    const dummy = new THREE.Object3D();
+    sideMarks.forEach(([x,z],i) => {
+      const [X,Z] = toW(x,z);
+      dummy.position.set(X,hb(x,z)-.08,Z);
+      dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
+    });
+    im.frustumCulled = false; im.castShadow = true; scene.add(im);
+  }
 }
 // signs
 function signTex(text, arrow, bg, fg) {
@@ -1393,6 +1490,15 @@ function structure(parts, glowParts, x, z, ry, y0) {
   for (const g of glowParts || []) glows.push(g.applyMatrix4(m));
   return [X, Y, Zw, m];
 }
+// Sample the whole rotated footprint, then support a level building down to the snow.
+function footprintGround(X, Z, ry, w, d, heightAt) {
+  let low=Infinity, high=-Infinity;
+  for(let ix=0;ix<=4;ix++) for(let iz=0;iz<=4;iz++) {
+    const x=(ix/4-.5)*w, z=(iz/4-.5)*d, wx=X+Math.cos(ry)*x+Math.sin(ry)*z, wz=Z-Math.sin(ry)*x+Math.cos(ry)*z;
+    const y=heightAt(wx,wz); low=Math.min(low,y); high=Math.max(high,y);
+  }
+  return {floor:high+.08, depth:Math.max(.35,high-low+.45)};
+}
 const toLocal = (m, v) => v.clone().applyMatrix4(m);
 const smokeEmitters = [], sceneFlags = [];
 const flagMesh = (X, Y, Z, ry, colA, colB) => { const cv = document.createElement('canvas'); cv.width = 64; cv.height = 40; const g = cv.getContext('2d'); g.fillStyle = colA; g.fillRect(0, 0, 64, 40); g.fillStyle = colB; g.fillRect(0, 13, 64, 14);
@@ -1435,7 +1541,12 @@ function findSpot(z0, z1, off0, off1, rad, side) {
   const crest = (X, Z) => 140 + 305 * Math.pow(nz(X, Z), 1.5) + 82 * Math.abs(Math.sin(X * .015 + Z * .009));
   const bump = e => e <= 0 ? 0 : e < 380 ? smooth(e / 380) : 1 - 0.55 * smooth((e - 380) / 900);
   const sideH = (X, Z, d, along) => { const zc = clamp(along, zA, zB), e = Math.abs(d) - HWc, edge = hv(Math.sign(d || 1) * (HWc - 1), zc) + 2;
-    return edge + crest(X, Z) * bump(e) + 40 * smooth(e / 700); };
+    // At the summit, break the continuous high sides into lower, uneven shoulders.
+    // Blend back to the existing ridges farther down the course.
+    const summit = 1 - smooth((along - zA - 100) / 420);
+    const shoulder = 0.43 + 0.20 * (0.5 + 0.5 * Math.sin(along * 0.012 + Math.sign(d) * 1.8));
+    const ridge = crest(X, Z) * (1 - summit + summit * shoulder);
+    return edge + ridge * bump(e) + 40 * smooth(e / 700); };
   const outerH = (X, Z) => {
     const [d, along] = locate(X, Z), e = Math.abs(d) - HWc;
     if (along > zA && along < zB) { if (e < -2) return [hv(clamp(d, -HWc, HWc), along) - 45, d, along, 0]; return [sideH(X, Z, d, along), d, along, 0]; }
@@ -1470,7 +1581,9 @@ function findSpot(z0, z1, off0, off1, rad, side) {
     const w = SR(7, 12), dd = SR(6, 9), h = SR(4, 6), ry = phE + SR(-0.5, 0.5);
     houses.push({ X, Y: y, Z, w, h, d: dd, ry }); made++; }
   const dm = new THREE.Object3D(), parts = [];
-  for (const hs of houses) { const m = new THREE.Matrix4().compose(new THREE.Vector3(hs.X, hs.Y, hs.Z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, hs.ry, 0)), new THREE.Vector3(1, 1, 1));
+  for (const hs of houses) { const ground=footprintGround(hs.X,hs.Z,hs.ry,hs.w,hs.d,(X,Z)=>outerH(X,Z)[0]); hs.Y=ground.floor;
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(hs.X, hs.Y, hs.Z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, hs.ry, 0)), new THREE.Vector3(1, 1, 1));
+    parts.push([B(hs.w+.15,ground.depth,hs.d+.15,0,-ground.depth/2,0).applyMatrix4(m),0x626878]);
     parts.push([B(hs.w, hs.h, hs.d, 0, hs.h / 2, 0).applyMatrix4(m), scn() < 0.5 ? 0x7a5142 : 0x8a6a52], [B(hs.w + 1, 0.6, hs.d * 0.62, 0, hs.h + hs.d * 0.2, hs.d * 0.24, 0, 0, 0.7).applyMatrix4(m), 0xf2e9f0], [B(hs.w + 1, 0.6, hs.d * 0.62, 0, hs.h + hs.d * 0.2, -hs.d * 0.24, 0, 0, -0.7).applyMatrix4(m), 0xf2e9f0]);
     for (const wx of [-0.3, 0, 0.3]) glows.push(B(1.4, 1.2, 0.1, hs.w * wx, hs.h * 0.55, hs.d / 2 + 0.05).applyMatrix4(m));
     if (scn() < 0.5) smokeEmitters.push([hs.X, hs.Y + hs.h + hs.d * 0.5 + 1, hs.Z]); }
@@ -1488,6 +1601,30 @@ function findSpot(z0, z1, off0, off1, rad, side) {
   clouds.frustumCulled = false; clouds.renderOrder = -1; scene.add(clouds);
   window.__clouds = { pos: cPos2, geo: cg, n: CLN, x0: x0 - 1800, x1: x1 + 1800 };
 }
+// Two oversized summit sculptures, outside the rideable course.
+{
+  const z = 200, ph = phiAt(z), x = cx(z), offset = (Wz(z) + 65) / cosA(z);
+  const snow = [], ball = (r, y) => new THREE.IcosahedronGeometry(r, 2).translate(0, y, 0);
+  snow.push([ball(18, 13), 0xf4edf1], [ball(13, 37), 0xf6eff3], [ball(9, 56), 0xf8f1f3]);
+  // The face looks uphill toward the opening camera; oversized goggles and a carrot read at a distance.
+  snow.push([B(15, 3.8, 1.5, 0, 58, -8.2), 0x28384c],
+    [B(5.5, 2.7, 0.5, -3.5, 58, -9.1), 0x54c9dc], [B(5.5, 2.7, 0.5, 3.5, 58, -9.1), 0x54c9dc],
+    [new THREE.ConeGeometry(1.5, 8, 6).rotateX(-Math.PI / 2).translate(0, 54, -11), 0xf48632],
+    [new THREE.CylinderGeometry(10, 10, 2, 10).translate(0, 63, 0), 0x26384d],
+    [new THREE.CylinderGeometry(6.5, 7.5, 9, 10).translate(0, 68, 0), 0x26384d],
+    [B(21, 3, 3, 0, 47, -10), 0xdd4d43], [B(3, 10, 2, 6, 42, -10), 0xdd4d43]);
+  structure(snow, [], x - offset, z, ph);
+  // A broad, slightly tilted board planted in the opposite snowbank.
+  const board = [
+    [B(13, 56, 2.5, 0, 26, 0, 0, -0.16), 0x216584],
+    [new THREE.SphereGeometry(6.5, 10, 6).scale(1, 0.5, 0.19).translate(4.5, 53.5, 0), 0x216584],
+    [B(10, 7, 0.35, 1.5, 34, -1.4, 0, -0.16), 0xffca50],
+    [B(10, 7, 0.35, 0, 19, -1.4, 0, -0.16), 0xf07654],
+    [B(7, 1.3, 2.5, 1.5, 34, -2.2, 0, -0.16), 0x28384c],
+    [B(7, 1.3, 2.5, 0, 19, -2.2, 0, -0.16), 0x28384c]
+  ];
+  structure(board, [], x + offset, z, ph);
+}
 // summit landmark: the Needle, a rock spire beside the upper run, seen from the start deck and far down the slope
 {
   const spot = findSpot(170, ZONE_A - 40, 55, 110, 12);
@@ -1502,7 +1639,7 @@ function findSpot(z0, z1, off0, off1, rad, side) {
   flagMesh(X, Y + 5, Z, phiAt(cz) + 1.2, '#e0262f', '#ffd54a');
 }
 // middle: the chairlift (straight line, towers and stations beyond reach), its patrol hut, and the fire lookout tower
-const lift = { chairs: null, path: null, n: 0 };
+const lift = { chairs: null, riders: null, path: null, n: 0 };
 {
   let best = null;
   search: for (const [zt, zb] of [[ZONE_A + 30, ZONE_B - 30], [ZONE_A + 60, ZONE_B - 120], [ZONE_A + 120, ZONE_B - 60], [ZONE_A + 30, ZONE_A + 330], [ZONE_A + 200, ZONE_B - 20], [ZONE_A + 80, ZONE_A + 300]]) for (const sd of [1, -1]) for (const off of [60, 80, 100, 125, 150, 180, 210]) for (const off2 of [off - 40, off, off + 40]) {
@@ -1522,13 +1659,21 @@ const lift = { chairs: null, path: null, n: 0 };
     for (const [X, Z, top] of [[TX, TZ, true], [BX, BZ, false]]) { const [vx, vz] = toV(X, Z);
       structure([[B(7, 4.5, 9, 0, 2.25, 0), 0x7a5545], [B(8, 0.6, 10, 0, 4.8, 0), 0xf4e8ef], [new THREE.CylinderGeometry(2.6, 2.6, 0.6, 14).translate(0, hT - 0.4, 0), 0x3d4352]], [B(0.05, 1, 5, 3.52, 2.4, 0)], vx, vz, ry); }
     { const px = TX + dirz * 16, pz = TZ - dirx * 16, [vx, vz] = toV(px, pz);
-      if (farFromLines(vx, vz, REACH)) { const [X, Y, Z] = structure([[B(5, 3, 4, 0, 1.5, 0), 0xb8312f], [B(5.8, 0.5, 2.6, 0, 3.6, 1.05, 0, 0, 0.5), 0xf4e8ef], [B(5.8, 0.5, 2.6, 0, 3.6, -1.05, 0, 0, -0.5), 0xf4e8ef], [B(0.1, 1.3, 0.35, 2.52, 1.7, 0), 0xffffff], [B(0.1, 0.35, 1.3, 2.52, 1.7, 0), 0xffffff], [B(0.5, 1.6, 0.5, -1.4, 4.2, 0.8), 0x5a4a44]], [B(0.05, 0.7, 0.9, -2.52, 1.7, 0)], vx, vz, ry); smokeEmitters.push([X - dirz * 0 - Math.sin(ry) * 1.4, Y + 5.1, Z - Math.cos(ry) * 1.4]); } }
+      if (farFromLines(vx, vz, REACH)) { const [X, Y, Z] = structure([[B(5, 3, 4, 0, 1.5, 0), 0xb8312f], [B(5.8, 0.5, 2.6, 0, 3.6, 1.05, 0, 0, 0.5), 0xf4e8ef], [B(5.8, 0.5, 2.6, 0, 3.6, -1.05, 0, 0, -0.5), 0xf4e8ef], [B(0.1, 1.3, 0.35, 2.52, 1.7, 0), 0xffffff], [B(0.1, 0.35, 1.3, 2.52, 1.7, 0), 0xffffff], [B(0.5, 1.6, 0.5, -1.4, 4.2, 0.8), 0x5a4a44],
+        [B(.12,4,.12,1.6,5,0),0x505967], [B(2.1,.35,1.1,4.1,.3,1.7),0xe13225],
+        [B(.12,1.9,.12,3,1,0,0,0,.2),0xffca44], [B(.12,1.9,.12,3.3,1,0,0,0,.2),0x325b9e]], [B(0.05, 0.7, 0.9, -2.52, 1.7, 0)], vx, vz, ry); smokeEmitters.push([X - dirz * 0 - Math.sin(ry) * 1.4, Y + 5.1, Z - Math.cos(ry) * 1.4]); } }
     // cables: one thin rope per span, each side
     for (const sd of [1, -1]) for (let i = 0; i < cable.length - 1; i++) { const a = new THREE.Vector3(...cable[i]).add(new THREE.Vector3(dirz * 2.6 * sd, 0, -dirx * 2.6 * sd)), b = new THREE.Vector3(...cable[i + 1]).add(new THREE.Vector3(dirz * 2.6 * sd, 0, -dirx * 2.6 * sd));
       const d = b.clone().sub(a), g = new THREE.CylinderGeometry(0.05, 0.05, d.length(), 4).translate(0, d.length() / 2, 0); g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize()))); g.translate(a.x, a.y, a.z); statics.push([g, 0x2c3140]); }
     // chairs: one instanced mesh; they run up one side and down the other
     const chairG = mergeParts([[B(0.06, 2.2, 0.06, 0, -1.1, 0), 0x2c3140], [B(1.7, 0.12, 0.6, 0, -2.2, 0.1), 0xc8302d], [B(1.7, 0.7, 0.1, 0, -1.9, -0.18, 0, 0, -0.15), 0xc8302d], [B(1.7, 0.05, 0.05, 0, -1.6, 0.45), 0x2c3140]]);
     lift.n = Math.min(40, Math.round(len * 2 / 30)); lift.chairs = new THREE.InstancedMesh(chairG, solidMat.clone(), lift.n); lift.chairs.castShadow = true; lift.chairs.frustumCulled = false; scene.add(lift.chairs);
+    // Simple seated skiers occupy alternating uphill chairs.
+    const skierG = mergeParts([[B(.42,.65,.28,0,-1.83,.05),0xf4712b],
+      [new THREE.IcosahedronGeometry(.22,1).translate(0,-1.3,.05),0xeed2b2],
+      [B(.18,.58,.18,-.13,-2.42,.2,0,0,-.12),0x303b60], [B(.18,.58,.18,.13,-2.42,.2,0,0,.12),0x303b60],
+      [B(.13,.06,1.6,-.13,-2.72,.22),0xffcf49], [B(.13,.06,1.6,.13,-2.72,.22),0xffcf49]]);
+    lift.riders = new THREE.InstancedMesh(skierG, solidMat.clone(), lift.n); lift.riders.castShadow=true; lift.riders.frustumCulled=false; scene.add(lift.riders);
     lift.path = { cable, dirx, dirz, len, ry };
   }
   // fire lookout tower: tall timber legs, a cabin with a lit band of windows, a pennant on top
@@ -1547,7 +1692,9 @@ const lift = { chairs: null, path: null, n: 0 };
   const cabin = (x, z, ry, s) => { const w = 6 * s, d = 5 * s, h = 3 * s, parts = [[B(w, h, d, 0, h / 2, 0), 0x6b4a3a], [B(w + 1, 0.5, d * 0.62, 0, h + d * 0.2, d * 0.24, 0, 0, 0.72), 0x3d3a4a], [B(w + 1, 0.5, d * 0.62, 0, h + d * 0.2, -d * 0.24, 0, 0, -0.72), 0x3d3a4a],
       [B(w + 1.1, 0.35, d * 0.6, 0, h + d * 0.26, d * 0.24, 0, 0, 0.72), 0xf4e8ef], [B(w + 1.1, 0.35, d * 0.6, 0, h + d * 0.26, -d * 0.24, 0, 0, -0.72), 0xf4e8ef], [B(0.7, 2.2, 0.7, w * 0.3, h + 1.6, 0), 0x6a6670]];
     const win = [B(0.9, 0.8, 0.05, -w * 0.22, h * 0.55, d / 2 + 0.03), B(0.9, 0.8, 0.05, w * 0.22, h * 0.55, d / 2 + 0.03), B(0.05, 0.8, 0.9, w / 2 + 0.03, h * 0.55, 0), B(0.05, 0.8, 0.9, -w / 2 - 0.03, h * 0.55, 0)];
-    const [X, Y, Z] = structure(parts, win, x, z, ry); smokeEmitters.push([X + Math.cos(ry) * w * 0.3, Y + h + 2.8, Z - Math.sin(ry) * w * 0.3]);
+    const [wx,wz]=toW(x,z), ground=footprintGround(wx,wz,ry,w,d,(X,Z)=>{const [vx,vz]=toV(X,Z);return hv(vx,vz);});
+    parts.push([B(w+.15,ground.depth,d+.15,0,-ground.depth/2,0),0x626878]);
+    const [X, Y, Z] = structure(parts, win, x, z, ry, ground.floor); smokeEmitters.push([X + Math.cos(ry) * w * 0.3, Y + h + 2.8, Z - Math.sin(ry) * w * 0.3]);
     // a short split-rail fence along the front
     const fp = []; for (let i = 0; i < 4; i++) fp.push([B(0.18, 1.2, 0.18, -w * 0.6 + i * w * 0.4, 0.6, d / 2 + 3), 0x5a4038]); fp.push([B(w * 1.25, 0.14, 0.12, -w * 0.0, 0.9, d / 2 + 3), 0x6b4a3a], [B(w * 1.25, 0.14, 0.12, 0, 0.5, d / 2 + 3), 0x6b4a3a]);
     structure(fp, [], x, z, ry);
@@ -1751,6 +1898,63 @@ const lift = { chairs: null, path: null, n: 0 };
     }
   }
 }
+// Resort activity and wayfinding. All props are outside every rideable line;
+// the course simulation and its seeded random stream are untouched.
+{
+  const sites=[];
+  function siteAt(z0,z1,side,radius) {
+    for(let n=0;n<300;n++) {
+      // Keep these visual landmarks close enough to read from the trail.
+      // Their full footprint still clears every route and jump landing.
+      const z=SR(z0,z1), sd=side ? (n<150 ? side : -side) : (scn()<.5?-1:1), x=cx(z)+sd*(Wz(z)+radius+SR(0.8,2))/cosA(z);
+      if(!farFromLines(x,z,radius+0.6)) continue;
+      if(sites.some(q=>Math.hypot(q.x-x,q.z-z)<radius+q.radius+18)) continue;
+      if(trees.some(t=>Math.abs(t.z-z)<radius+4 && Math.hypot(t.x-x,t.z-z)<radius+1.5)) continue;
+      sites.push({x,z,radius}); return {x,z,sd,yaw:phiAt(z)};
+    }
+    return null;
+  }
+  // Two parked groomers: bright, unmistakable silhouettes and low tread lines.
+  let cats=0,cannons=0,stations=0;
+  for(const [lo,hi,sd] of [[180,ZONE_A-30,-1],[ZONE_A+80,ZONE_B-40,1]]) {
+    const p=siteAt(lo,hi,sd,5); if(!p) continue; cats++;
+    const cat=[[B(5.2,1.25,7,0,1.4,0),0xe34222],[B(3.7,2.1,3.1,0,3,-.55),0xda4a2b],
+      [B(3.4,1.1,.12,0,3.15,-2.12),0x93c8d5],[B(3.4,.35,3.5,0,4.12,-.55),0xf0e8ed],
+      [B(1.15,1,7,-2.35,.7,0),0x343d4e],[B(1.15,1,7,2.35,.7,0),0x343d4e],
+      [B(6.3,1.5,.28,0,.95,-4.2,0,.08),0xf5be33],[B(.3,.3,.8,-1.2,2.2,-3.7),0xffdc73],[B(.3,.3,.8,1.2,2.2,-3.7),0xffdc73]];
+    for(let j=0;j<8;j++) for(const x of [-2.35,2.35]) cat.push([B(1.18,.08,.14,x,1.23,-3+j*.85),0x778394]);
+    structure(cat,[],p.x,p.z,p.yaw);
+    // Short, low track marks behind the vehicle, following the local snow surface.
+    for(let k=1;k<=7;k++) for(const dx of [-2.2,2.2]) { const z=p.z+k*2.5,x=p.x+dx/cosA(z); if(farFromLines(x,z,0.6)) structure([[B(.9,.04,1.7,0,.03,0),0xb2c1d1]],[],x,z,phiAt(z),hv(x,z)+.02); }
+  }
+  // Snow guns in pairs at recognizable points along the run.
+  for(const [lo,hi,sd] of [[120,210,1],[340,430,-1],[570,670,1],[800,900,-1],[1030,1130,1]]) {
+    const p=siteAt(lo,hi,sd,2.5); if(!p) continue; cannons++;
+    const g=[[B(2.4,.4,2,0,.3,0),0x344253],[B(.3,2,.3,0,1.35,0),0x5c6b76],
+      [new THREE.CylinderGeometry(.9,.72,2.9,10).rotateX(Math.PI/2-.32).translate(0,2.65,0),0xf4bb31],
+      [new THREE.CylinderGeometry(.68,.68,.15,10).rotateX(Math.PI/2-.32).translate(0,3.1,-1.35),0x304050],
+      [B(.5,.5,.5,-.65,2.3,.2),0xe86228]];
+    structure(g,[],p.x,p.z,p.yaw+p.sd*.45);
+  }
+  // Color-coded lookout stations and groups of skiers act as navigation landmarks.
+  const names=['SUMMIT','FOREST','RIDGE','VILLAGE'], colors=[0xe34d30,0x26897e,0x6b67a5,0xe9a735];
+  for(let i=0;i<4;i++) {
+    const mid=[260,570,880,1170][i], p=siteAt(mid-35,mid+35,i%2?-1:1,5); if(!p) continue; stations++;
+    const parts=[[B(8,.35,3,0,.25,0),0x79644f], [B(8,.15,.18,0,1.5,1.35),0x6c4a3b],
+      [B(.18,1.5,.18,-3.7,.8,1.35),0x6c4a3b], [B(.18,1.5,.18,3.7,.8,1.35),0x6c4a3b],
+      [B(.22,4,.22,-4,2,0),0x424c58],[B(4,1.6,.25,-2.2,3.6,0),colors[i]]];
+    for(let j=0;j<3;j++) { const x=-1.2+j*1.4;
+      parts.push([B(.55,1,.4,x,1.45,0),[0xe54b30,0x2472b1,0xe7b53b][j]],
+        [new THREE.IcosahedronGeometry(.3,1).translate(x,2.18,0),0xe5c6a6],
+        [B(.23,.8,.22,x-.15,.6,0),0x293a55],[B(.23,.8,.22,x+.15,.6,0),0x293a55],
+        [B(.16,.08,1.9,x-.16,.18,0),0xf1db78],[B(.16,.08,1.9,x+.16,.18,0),0xf1db78]); }
+    structure(parts,[],p.x,p.z,p.yaw);
+    const [X,Z]=toW(p.x,p.z), tex=signTex(names[i],0,['#c64029','#237f74','#59558b','#a36f17'][i],'#ffffff');
+    const signboard=new THREE.Mesh(new THREE.PlaneGeometry(3.7,1.35),new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide,toneMapped:false}));
+    signboard.position.set(X+Math.cos(p.yaw)*-2.2,hv(p.x,p.z)+3.6,Z-Math.sin(p.yaw)*-2.2); signboard.rotation.y=p.yaw; scene.add(signboard);
+  }
+  window.__resortActivity={cats,cannons,stations,offsets:sites.map(q=>+(Math.abs(dMain(q.x,q.z))-Wz(q.z)).toFixed(1))};
+}
 // merge every static structure into one mesh, and every lit window into one more
 { const g = mergeParts(statics); g.computeBoundingSphere(); const m = new THREE.Mesh(g, solidMat); m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m);
   if (glows.length) { const pos = []; for (const q of glows) { const n = q.index ? q.toNonIndexed() : q; pos.push(...n.attributes.position.array); } const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); const gm = new THREE.Mesh(gg, glowMat); gm.frustumCulled = false; scene.add(gm); } }
@@ -1794,8 +1998,9 @@ function sceneryUpdate(dt, t) {
   // chairlift: chairs loop up one cable and down the other, swaying a little
   if (lift.chairs) { const P = lift.path, n = lift.n, total = P.len * 2, dm = new THREE.Object3D(), segs = P.cable.length - 1;
     for (let i = 0; i < n; i++) { let s = ((ts * 2.2 + i * total / n) % total + total) % total, up = s < P.len, f = (up ? s : total - s) / P.len; const q = f * segs, k = Math.min(segs - 1, Math.floor(q)), r = q - k, a = P.cable[k], b = P.cable[k + 1], sd = up ? 1 : -1;
-      dm.position.set(a[0] + (b[0] - a[0]) * r + P.dirz * 2.6 * sd, a[1] + (b[1] - a[1]) * r - Math.sin(r * Math.PI) * 0.6, a[2] + (b[2] - a[2]) * r - P.dirx * 2.6 * sd); dm.rotation.set(Math.sin(ts * 1.3 + i) * 0.05, P.ry + (up ? Math.PI : 0), 0); dm.updateMatrix(); lift.chairs.setMatrixAt(i, dm.matrix); }
-    lift.chairs.instanceMatrix.needsUpdate = true; }
+      dm.position.set(a[0] + (b[0] - a[0]) * r + P.dirz * 2.6 * sd, a[1] + (b[1] - a[1]) * r - Math.sin(r * Math.PI) * 0.6, a[2] + (b[2] - a[2]) * r - P.dirx * 2.6 * sd); dm.rotation.set(Math.sin(ts * 1.3 + i) * 0.05, P.ry + (up ? Math.PI : 0), 0); dm.scale.set(1,1,1); dm.updateMatrix(); lift.chairs.setMatrixAt(i, dm.matrix);
+      if (lift.riders) { const visible = up && i % 2 === 0; dm.scale.setScalar(visible ? 1 : 0); dm.updateMatrix(); lift.riders.setMatrixAt(i,dm.matrix); } }
+    lift.chairs.instanceMatrix.needsUpdate = true; if (lift.riders) lift.riders.instanceMatrix.needsUpdate = true; }
   // smoke: puffs rise, drift downwind, grow and fade
   smT += dt; const camP = camera.position;
   if (smT > 0.22) { smT = 0; for (const e of smokeEmitters) { if (Math.hypot(e[0] - camP.x, e[2] - camP.z) > 700) continue; const i = smNext; smNext = (smNext + 1) % SMK; smPos.set(e, i * 3); smVel.set([0.6 + Math.random() * 0.4, 1.3 + Math.random() * 0.5, 0.3 + Math.random() * 0.3], i * 3); smLife[i] = 6; smAge[i] = 0; } }
@@ -2441,7 +2646,7 @@ function sndFanfare() { // a short brassy fanfare for a new best: pickup, then a
 }
 function duckMusic(depth = 0.45, hold = 0.6) { // dip the music under a big moment, then let it back up (the Music button level is untouched)
   if (!audio || !audio.duck) return; const g = audio.duck.gain, t = audio.ac.currentTime;
-  g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.setTargetAtTime(depth, t, 0.03); g.setTargetAtTime(1, t + hold, 0.35);
+  g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.setTargetAtTime(Math.max(0.65, depth), t, 0.03); g.setTargetAtTime(1, t + Math.min(hold, 0.4), 0.25);
 }
 function sndTree() {
   sfxSmp('fx_tree', 0.4); sfxSmp('fx_puff', 0.15, 0.8, 0.05);
@@ -2663,9 +2868,9 @@ function startMusic() {
 function musicUpdate(dt) {
   const M = MUSIC; M.spd += ((state === 'run' ? st.spd * 3.6 : 0) - M.spd) * Math.min(1, dt / 1.5);
   if (!audio || !audio.layer) return;
-  const thin = state === 'run' && st.air && st.airT > 0.45 && !(st.crash > 0); // big air: drums and bass drop away, the rest floats
+  const thin = state === 'run' && st.air && st.airT > 0.45 && !(st.crash > 0); // big air: soften the rhythm while keeping the music audible
   if (thin !== M.thin) { M.thin = thin; const L = audio.layer, t = audio.ac.currentTime, tc = thin ? 0.12 : 0.03;
-    L.core.gain.setTargetAtTime(thin ? 0.18 : 1, t, tc); L.bass.gain.setTargetAtTime(thin ? 0.12 : 1, t, tc); L.sub.gain.setTargetAtTime(thin ? 0.1 : 1, t, tc); L.brk.gain.setTargetAtTime(thin ? 0.15 : 1, t, tc); L.perc.gain.setTargetAtTime(thin ? 0.3 : 1, t, tc); L.hat.gain.setTargetAtTime(thin ? 0.5 : 1, t, tc);
+    L.core.gain.setTargetAtTime(thin ? 0.65 : 1, t, tc); L.bass.gain.setTargetAtTime(thin ? 0.65 : 1, t, tc); L.sub.gain.setTargetAtTime(thin ? 0.6 : 1, t, tc); L.brk.gain.setTargetAtTime(thin ? 0.6 : 1, t, tc); L.perc.gain.setTargetAtTime(thin ? 0.65 : 1, t, tc); L.hat.gain.setTargetAtTime(thin ? 0.7 : 1, t, tc);
     audio.musLP.frequency.setTargetAtTime(thin ? 2600 : 16000, t, thin ? 0.25 : 0.05); }
 }
 function musicMood(open) { if (audio && audio.musLP) audio.musLP.frequency.setTargetAtTime(open ? 16000 : 900, audio.ac.currentTime, 0.4); }
@@ -2725,10 +2930,8 @@ function reset() { fall.camera = 0; shake = 0; recordStart = -1; recordBursts(-1
 function burst(n, up) { for (let i = 0; i < n; i++) emit(st.x + (Math.random() - .5) * 0.8, st.y + 0.3, st.z + (Math.random() - .5) * 0.8, (Math.random() - .5) * 6 + st.bx * 0.4, 1 + Math.random() * up, (Math.random() - .5) * 6 + st.bz * 0.4); }
 ev.crash = type => {
   startFall(type);
-  // the record stops: a vinyl brake, the music cut out under it, then back in as you get up
-  const stopK = type === 'tree' || type === 'slam' ? 'vinylstop' : 'tapestop'; // hard hits brake the record; softer wipeouts wind the tape down
-  if (audio && audio.smp && audio.smp[stopK] && MUSIC.on) { const vin = stopK === 'vinylstop'; mSmp(stopK, audio.ac.currentTime + 0.01, 0.3, audio.master, 2); duckMusic(0.04, vin ? 0.6 : 0.5); } // both stops play at double speed
-  else duckMusic(type === 'slam' ? 0.35 : 0.5, 0.5);
+  // Keep the beat running during a crash; briefly make room for the impact.
+  duckMusic(0.72, 0.25);
   if (type === 'air') { sndTree(); burst(25, 3); shake = 0.25; }
   else if (type === 'slam') { burst(80, 5); shake = 0.45; sfxNoise({ delay: 0.14, dur: 0.3, type: 'lowpass', f0: 500, f1: 80, vol: 0.5 }); oof(0.05, 0.85, 0.28); }
   else if (type === 'tree') { sndTree(); burst(45, 4); shake = 0.35; }

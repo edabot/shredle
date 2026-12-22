@@ -9,11 +9,11 @@
 
 ## Bring the resort to life
 
-- [ ] Park a snowcat beside a grooming route with tread marks leading to it.
-- [ ] Add snow cannons with drifting mist that clears the rider’s view before bends.
-- [ ] Put skiers on some uphill chairs and animate the station wheels.
-- [ ] Dress the patrol hut with rescue sleds, skis and a radio aerial.
-- [ ] Add avalanche fences on exposed ridges and small groups of spectators at safe overlooks.
+- [x] Park snowcats beside grooming routes with tread marks leading to them.
+- [ ] Add drifting mist to the snow cannons, keeping sightlines clear before bends.
+- [ ] Animate the station wheels. Skiers now ride some uphill chairs.
+- [x] Dress the patrol hut with a rescue sled, skis and a radio aerial.
+- [ ] Add avalanche fences on exposed ridges. Small groups now gather at signed overlooks.
 
 ## Daily atmosphere
 
